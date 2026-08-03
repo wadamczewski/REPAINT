@@ -162,6 +162,21 @@
     toastTimer = setTimeout(() => els.toast.classList.add('hidden'), 5000);
   }
 
+  // The model isn't guaranteed to return the exact input resolution/aspect ratio. Drawing it
+  // in with a plain drawImage(img, 0, 0, W, H) would non-uniformly stretch it to fit, warping
+  // geometry (monitors, desks, etc). Instead scale uniformly to cover the target box and crop
+  // any overflow, centered — same framing, no distortion, at the cost of a possibly slightly
+  // tighter crop than the original.
+  function drawCover(img, W, H) {
+    const canvas = document.createElement('canvas');
+    canvas.width = W; canvas.height = H;
+    const scale = Math.max(W / img.width, H / img.height);
+    const dw = img.width * scale, dh = img.height * scale;
+    const dx = (W - dw) / 2, dy = (H - dh) / 2;
+    canvas.getContext('2d').drawImage(img, dx, dy, dw, dh);
+    return canvas;
+  }
+
   // ---------- painting: every color pick sends the current image to an AI ----------
   // image-editing model, which repaints the chosen surface in place (no local
   // detection, masking, or recoloring — the model does the whole job).
@@ -253,9 +268,7 @@
       }
       if (seq !== requestSeq) return; // a newer paint request superseded this one
 
-      const next = document.createElement('canvas'); next.width = W; next.height = H;
-      next.getContext('2d').drawImage(img, 0, 0, W, H);
-      currentCanvas = next;
+      currentCanvas = drawCover(img, W, H);
 
       state.applied = { ...state.applied, [surface]: color };
       let history = state.history.filter((h) => h.hex !== color.hex);

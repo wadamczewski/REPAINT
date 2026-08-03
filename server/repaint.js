@@ -23,6 +23,30 @@ const REQUEST_TIMEOUT_MS = 90_000;
 const DIFF_SAMPLE_SIZE = 32; // decode both images down to this square for a cheap pixel-diff
 const MIN_MEAN_DIFF = 6; // per-channel 0-255 scale; below this the edit is considered a no-op
 
+// Supported aspect_ratio values for OpenRouter image generation/editing requests.
+const SUPPORTED_ASPECT_RATIOS = [
+  '1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '4:5', '5:4', '1:2', '2:1'
+];
+
+// The model isn't guaranteed to return the exact input resolution, and can drift to a
+// different aspect ratio if we don't ask — hinting the closest supported ratio keeps its
+// output close to the original framing (the client still guards against any residual
+// mismatch by cropping to fit rather than stretching).
+function nearestAspectRatio(width, height) {
+  const target = Math.log(width / height);
+  let best = '1:1';
+  let bestDelta = Infinity;
+  for (const ratio of SUPPORTED_ASPECT_RATIOS) {
+    const [w, h] = ratio.split(':').map(Number);
+    const delta = Math.abs(Math.log(w / h) - target);
+    if (delta < bestDelta) {
+      bestDelta = delta;
+      best = ratio;
+    }
+  }
+  return best;
+}
+
 async function meanAbsDiff(imageDataUrlA, imageDataUrlB) {
   const toRaw = (dataUrl) => {
     const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
@@ -39,7 +63,7 @@ async function meanAbsDiff(imageDataUrlA, imageDataUrlB) {
   return sum / len;
 }
 
-async function callOpenRouter({ apiKey, model, imageDataUrl, surface, colorHex, colorName, isRetry }) {
+async function callOpenRouter({ apiKey, model, imageDataUrl, surface, colorHex, colorName, isRetry, aspectRatio }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
@@ -58,6 +82,7 @@ async function callOpenRouter({ apiKey, model, imageDataUrl, surface, colorHex, 
         model,
         modalities: ['image', 'text'],
         temperature: 0.4,
+        image_config: aspectRatio ? { aspect_ratio: aspectRatio } : undefined,
         messages: [
           {
             role: 'user',
@@ -111,11 +136,20 @@ export async function repaintSurface({ imageDataUrl, surface, colorHex, colorNam
   }
   const model = process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash-image';
 
+  let aspectRatio;
+  try {
+    const base64 = imageDataUrl.slice(imageDataUrl.indexOf(',') + 1);
+    const { width, height } = await sharp(Buffer.from(base64, 'base64')).metadata();
+    if (width && height) aspectRatio = nearestAspectRatio(width, height);
+  } catch {
+    // fall through without a hint — the model will pick its own aspect ratio
+  }
+
   // The model occasionally returns the photo essentially unchanged (a "no-op" edit).
   // Decode both images down to a tiny thumbnail and compare pixels to catch that case,
   // and retry once with a more insistent prompt before giving up.
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const image = await callOpenRouter({ apiKey, model, imageDataUrl, surface, colorHex, colorName, isRetry: attempt > 1 });
+    const image = await callOpenRouter({ apiKey, model, imageDataUrl, surface, colorHex, colorName, isRetry: attempt > 1, aspectRatio });
 
     let diff;
     try {
