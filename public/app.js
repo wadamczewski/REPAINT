@@ -81,39 +81,36 @@
 
   // ---------- sample rooms ----------
 
-  function makeSampleRoomCanvas(variant) {
-    const w = 900, h = 620;
-    const c = document.createElement('canvas'); c.width = w; c.height = h;
-    const ctx = c.getContext('2d');
-    const palette = variant === 1
-      ? { ceil: '#e9e6df', wall: '#d7cdb8', floor: '#8a6b4a', win: '#b9cdd6', door: '#e7e2d6', trim: '#f2efe7' }
-      : { ceil: '#eceae4', wall: '#c9b79a', floor: '#6f5236', win: '#a9c2ce', door: '#dcd6c6', trim: '#f0ede4' };
-    ctx.fillStyle = palette.ceil; ctx.fillRect(0, 0, w, 150);
-    ctx.fillStyle = palette.wall; ctx.fillRect(0, 150, w, 350);
-    ctx.fillStyle = palette.floor; ctx.fillRect(0, 500, w, 120);
-    ctx.fillStyle = palette.trim; ctx.fillRect(0, 150, w, 8);
-    if (variant === 1) {
-      ctx.fillStyle = palette.win; ctx.fillRect(560, 220, 240, 190);
-      ctx.strokeStyle = palette.trim; ctx.lineWidth = 8; ctx.strokeRect(560, 220, 240, 190);
-      ctx.fillStyle = palette.door; ctx.fillRect(90, 260, 140, 240);
-    } else {
-      ctx.fillStyle = palette.win; ctx.fillRect(120, 210, 200, 210);
-      ctx.strokeStyle = palette.trim; ctx.lineWidth = 8; ctx.strokeRect(120, 210, 200, 210);
-      ctx.fillStyle = palette.door; ctx.fillRect(640, 250, 150, 250);
-    }
-    return c;
+  function loadImageElementFromUrl(src) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error(`Could not load ${src}`));
+      img.src = src;
+    });
   }
 
-  function drawThumb(container, srcCanvas) {
+  function drawThumb(container, img) {
     const canvasEl = container.querySelector('canvas');
     canvasEl.width = 360; canvasEl.height = 240;
-    canvasEl.getContext('2d').drawImage(srcCanvas, 0, 0, canvasEl.width, canvasEl.height);
+    const cover = drawCover(img, canvasEl.width, canvasEl.height);
+    canvasEl.getContext('2d').drawImage(cover, 0, 0);
   }
 
-  sample1Canvas = makeSampleRoomCanvas(1);
-  sample2Canvas = makeSampleRoomCanvas(2);
-  drawThumb(els.sample1, sample1Canvas);
-  drawThumb(els.sample2, sample2Canvas);
+  async function loadSampleRoom(url, container) {
+    const img = await loadImageElementFromUrl(url);
+    const canvas = prepareOrigCanvasFromImage(img);
+    drawThumb(container, img);
+    return canvas;
+  }
+
+  Promise.all([
+    loadSampleRoom('/images/sample-room-a.jpg', els.sample1),
+    loadSampleRoom('/images/sample-room-b.jpg', els.sample2)
+  ]).then(([a, b]) => {
+    sample1Canvas = a;
+    sample2Canvas = b;
+  }).catch((err) => console.error('Failed to load sample rooms:', err.message));
 
   // ---------- image loading ----------
 
@@ -437,14 +434,12 @@
   });
 
   els.sample1.addEventListener('click', () => {
-    const c = document.createElement('canvas'); c.width = sample1Canvas.width; c.height = sample1Canvas.height;
-    c.getContext('2d').drawImage(sample1Canvas, 0, 0);
-    loadImage(c);
+    if (!sample1Canvas) return; // still loading
+    loadImage(cloneCanvas(sample1Canvas));
   });
   els.sample2.addEventListener('click', () => {
-    const c = document.createElement('canvas'); c.width = sample2Canvas.width; c.height = sample2Canvas.height;
-    c.getContext('2d').drawImage(sample2Canvas, 0, 0);
-    loadImage(c);
+    if (!sample2Canvas) return; // still loading
+    loadImage(cloneCanvas(sample2Canvas));
   });
 
   els.segPalette.addEventListener('change', (e) => {
