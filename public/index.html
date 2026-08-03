@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>REPAINT — Paint visualizer</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<div class="app">
+
+  <header class="topbar">
+    <div class="brand"><span class="brand-dot"></span>REPAINT</div>
+    <div class="topbar-actions hidden" id="editor-actions">
+      <button type="button" class="btn btn-ghost" id="btn-new-photo">New photo</button>
+      <button type="button" class="btn btn-secondary" id="btn-reset-colors">Reset colors</button>
+      <button type="button" class="btn btn-primary" id="btn-export">Export PNG</button>
+    </div>
+  </header>
+
+  <main class="stage-area">
+
+    <section class="view-empty" id="view-empty">
+      <div class="empty-inner">
+        <div>
+          <div class="tag tag-accent">Paint visualizer</div>
+          <h1>See any wall<br>in any color.</h1>
+          <p class="lede">Upload a room photo, pick a Pantone or RAL color, and an AI image model repaints the wall or ceiling directly in the photo — preserving lighting, shadows and texture. Drag to compare before/after.</p>
+        </div>
+
+        <div class="drop" id="dropzone">
+          <div class="drop-title">Drop a photo here, or click to browse</div>
+          <div class="drop-sub">JPG or PNG</div>
+        </div>
+        <input type="file" accept="image/*" id="file-input" hidden>
+
+        <div>
+          <div class="eyebrow">Or try a sample</div>
+          <div class="samples">
+            <div class="sample-thumb" id="sample-1">
+              <canvas></canvas>
+              <div class="sample-label">Sample room A</div>
+            </div>
+            <div class="sample-thumb" id="sample-2">
+              <canvas></canvas>
+              <div class="sample-label">Sample room B</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view-editor hidden" id="view-editor">
+
+      <div class="canvas-pane">
+        <div class="stage-wrap" id="stage-wrap">
+          <canvas id="canvas-after"></canvas>
+          <canvas id="canvas-before" class="canvas-before"></canvas>
+          <div class="divider" id="divider"></div>
+          <div class="handle" id="handle">‹›</div>
+
+          <div class="corner-tag corner-tag-left">
+            <div class="tag tag-neutral">Before</div>
+          </div>
+          <div class="corner-tag corner-tag-right">
+            <div class="tag tag-accent">After</div>
+          </div>
+
+          <div class="active-color-badge hidden" id="active-color-badge">
+            <div class="swatch-dot" id="active-color-dot"></div>
+            <div class="active-color-label" id="active-color-label"></div>
+          </div>
+
+          <div class="processing-overlay" id="processing-overlay">
+            <div class="spinner"></div>
+            <div class="processing-label" id="processing-label">Painting with AI…</div>
+          </div>
+
+          <div class="toast hidden" id="toast"></div>
+        </div>
+      </div>
+
+      <aside class="sidebar">
+
+        <div>
+          <div class="eyebrow">Palette</div>
+          <div class="seg" role="radiogroup" id="seg-palette">
+            <label class="seg-opt"><input type="radio" name="palsys" value="pantone">Pantone</label>
+            <label class="seg-opt"><input type="radio" name="palsys" value="ral" checked>RAL</label>
+          </div>
+        </div>
+
+        <div>
+          <div class="eyebrow">Surface</div>
+          <div class="seg" role="radiogroup" id="seg-surface">
+            <label class="seg-opt">
+              <input type="radio" name="surface" value="walls" checked>
+              <span class="indicator-dot" id="walls-indicator"></span>Walls
+            </label>
+            <label class="seg-opt">
+              <input type="radio" name="surface" value="ceiling">
+              <span class="indicator-dot" id="ceiling-indicator"></span>Ceiling
+            </label>
+          </div>
+        </div>
+
+        <div class="swatch-grid" id="swatch-grid"></div>
+
+        <div class="hidden" id="history-block">
+          <div class="hr"></div>
+          <div class="eyebrow">Recent</div>
+          <div class="history-row" id="history-row"></div>
+        </div>
+
+        <div class="footnote">Representative swatches, approximate to published Pantone®/RAL® colors. Each color pick sends the photo to an AI image model, which repaints the chosen surface — this takes a few seconds and results may vary.</div>
+      </aside>
+
+    </section>
+
+  </main>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,19 +1,24 @@
 # REPAINT — Paint visualizer
 
-Upload a room photo (or pick a sample), and an LLM vision model locates the wall and ceiling
-surfaces. Pick a Pantone or RAL swatch to recolor the selected surface — recoloring itself
-happens instantly and entirely in the browser, preserving the original shading/texture, so
-picking through the palette never re-calls the model.
+Upload a room photo (or pick a sample), pick a Pantone or RAL swatch, and an AI image-editing
+model repaints the selected surface (walls or ceiling) directly in the photo — preserving the
+original lighting, shadows, and texture. There is no local detection or recoloring: every color
+pick sends the current photo to the model and gets a freshly repainted image back, so it takes a
+few seconds and calls the model each time.
 
 ## How it works
 
-1. On upload, the browser resizes the photo and POSTs it to `/api/detect-surfaces`.
-2. The server calls an OpenRouter vision model, asking it to return normalized polygons for
-   the wall and ceiling regions (`server/surfaceDetection.js`).
-3. The browser rasterizes those polygons into per-surface masks and paints using a hue-preserving
-   canvas blend (`globalCompositeOperation: 'color'`), so grain/shadows/highlights survive.
-4. If the API key is missing or the request fails for any reason, the app falls back to a local
-   flood-fill heuristic so it still works without a key — just less accurately.
+1. On upload, the browser just displays the photo — no processing happens yet.
+2. Picking a swatch POSTs the current image, the target surface (`walls`/`ceiling`), and the
+   chosen color to `/api/repaint`.
+3. The server calls an OpenRouter image-editing model, instructing it to repaint only that
+   surface to the exact color while keeping everything else — framing, furniture, other
+   surfaces, and the original lighting/shadows/texture — unchanged (`server/repaint.js`).
+4. The returned image becomes the new "after" state, and is used as the base for the next edit
+   (so wall and ceiling colors stack), while the original photo is kept untouched for the "before"
+   side of the slider.
+5. If the request fails (missing key, model error, etc.) the app shows an error toast and leaves
+   the image as it was — there's no local fallback.
 
 ## Setup
 
@@ -26,6 +31,6 @@ npm start
 
 Then open http://localhost:3000.
 
-`OPENROUTER_MODEL` (in `.env`) can be set to any vision-capable model slug on OpenRouter;
-it defaults to `google/gemini-2.5-flash`.
+`OPENROUTER_MODEL` (in `.env`) can be set to any image-editing-capable model slug on OpenRouter;
+it defaults to `google/gemini-2.5-flash-image`.
 # paint-visualiser
