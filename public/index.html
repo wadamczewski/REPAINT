@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>REPAINT — Paint visualizer</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="mask-icon" href="favicon.svg" color="#ec3013">
+<meta name="theme-color" content="#ec3013">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -11,7 +14,15 @@
 <div class="app">
 
   <header class="topbar">
-    <div class="brand"><span class="brand-dot"></span>REPAINT</div>
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true">
+        <rect x="0" y="0" width="16" height="32" fill="var(--color-neutral-300)"/>
+        <rect x="16" y="0" width="16" height="32" fill="var(--color-accent)"/>
+        <rect x="15" y="0" width="2" height="32" fill="var(--color-text)"/>
+        <rect x="1" y="1" width="30" height="30" fill="none" stroke="var(--color-text)" stroke-width="2"/>
+      </svg>
+      REPAINT
+    </div>
     <div class="topbar-actions hidden" id="editor-actions">
       <button type="button" class="btn btn-ghost" id="btn-new-photo">New photo</button>
       <button type="button" class="btn btn-secondary" id="btn-reset-colors">Reset colors</button>
@@ -105,6 +116,11 @@
           </div>
         </div>
 
+        <div>
+          <input type="search" class="swatch-search" id="swatch-search" placeholder="Search by name or code…">
+        </div>
+        <div class="hue-nav" id="hue-nav"></div>
+
         <div class="swatch-grid" id="swatch-grid"></div>
 
         <div class="hidden" id="history-block">
@@ -113,7 +129,7 @@
           <div class="history-row" id="history-row"></div>
         </div>
 
-        <div class="footnote">Representative swatches, approximate to published Pantone®/RAL® colors. Each color pick sends the photo to an AI image model, which repaints the chosen surface — this takes a few seconds and results may vary.</div>
+        <div class="footnote">216 RAL Classic and 2,310 Pantone-inspired swatches, grouped by hue — approximate, not official color references. Each color pick sends the photo to an AI image model, which repaints the chosen surface — this takes a few seconds and results may vary.</div>
       </aside>
 
     </section>

@@ -1,48 +1,28 @@
 (() => {
   'use strict';
 
-  const PALETTES = {
-    ral: [
-      { code: 'RAL 9010', name: 'Pure White', hex: '#F0EEE4' },
-      { code: 'RAL 9016', name: 'Traffic White', hex: '#F1F0EA' },
-      { code: 'RAL 9001', name: 'Cream', hex: '#E9E5CE' },
-      { code: 'RAL 1013', name: 'Oyster White', hex: '#E3D9C6' },
-      { code: 'RAL 7047', name: 'Telegrey 4', hex: '#CFD0CF' },
-      { code: 'RAL 7035', name: 'Light Grey', hex: '#D7D7D7' },
-      { code: 'RAL 7040', name: 'Window Grey', hex: '#9DA3A6' },
-      { code: 'RAL 7016', name: 'Anthracite Grey', hex: '#383E42' },
-      { code: 'RAL 9005', name: 'Jet Black', hex: '#0A0A0A' },
-      { code: 'RAL 5014', name: 'Pigeon Blue', hex: '#6C7C98' },
-      { code: 'RAL 5013', name: 'Cobalt Blue', hex: '#1E3160' },
-      { code: 'RAL 6021', name: 'Pale Green', hex: '#89AC76' },
-      { code: 'RAL 6019', name: 'Pastel Green', hex: '#B7D9B1' },
-      { code: 'RAL 1015', name: 'Light Ivory', hex: '#E6D2B5' },
-      { code: 'RAL 8025', name: 'Pale Brown', hex: '#967969' },
-      { code: 'RAL 3020', name: 'Traffic Red', hex: '#C1121C' },
-      { code: 'RAL 4009', name: 'Pastel Violet', hex: '#8C7F8E' },
-      { code: 'RAL 2001', name: 'Red Orange', hex: '#BE4E20' }
-    ],
-    pantone: [
-      { code: '11-0601', name: 'Bright White', hex: '#F5F4F0' },
-      { code: '11-0602', name: 'Vanilla Ice', hex: '#EDE6D6' },
-      { code: '13-0908', name: 'Marzipan', hex: '#E6D2B0' },
-      { code: '14-1107', name: 'Fawn', hex: '#C7AE94' },
-      { code: '16-1332', name: 'Nutria', hex: '#9C8168' },
-      { code: '19-3906', name: 'Excalibur', hex: '#6E6E6E' },
-      { code: '17-4405', name: 'Monument', hex: '#7C858A' },
-      { code: '19-4008', name: 'Ebony', hex: '#2C2C2E' },
-      { code: '19-4052', name: 'Classic Blue', hex: '#2E4374' },
-      { code: '15-4020', name: 'Little Boy Blue', hex: '#7FA8C9' },
-      { code: '16-5804', name: 'Frosty Green', hex: '#A8B5A2' },
-      { code: '15-6316', name: 'Basil', hex: '#6E8B5C' },
-      { code: '13-0917', name: 'Buff', hex: '#DCC49A' },
-      { code: '18-1550', name: 'Fiesta', hex: '#C6432A' },
-      { code: '17-1462', name: 'Autumn Glaze', hex: '#B85C38' },
-      { code: '18-3838', name: 'Ultra Violet', hex: '#5F4B8B' },
-      { code: '12-0620', name: 'Pale Banana', hex: '#E8D9A0' },
-      { code: '19-1664', name: 'True Red', hex: '#B22234' }
-    ]
-  };
+  // Full RAL Classic (216 colors) and Pantone TCX-style (2310 colors) datasets,
+  // pre-tagged with a hueGroup by server/scripts at build time — see public/data/*.json.
+  // Loaded async below; empty until then.
+  const PALETTES = { ral: [], pantone: [] };
+  let palettesLoaded = false;
+
+  const HUE_ORDER = ['Neutrals', 'Reds', 'Oranges', 'Yellows', 'Greens', 'Teals', 'Blues', 'Purples', 'Pinks'];
+
+  Promise.all([
+    fetch('/data/ral-colors.json').then((r) => r.json()),
+    fetch('/data/pantone-colors.json').then((r) => r.json())
+  ]).then(([ral, pantone]) => {
+    PALETTES.ral = ral;
+    PALETTES.pantone = pantone;
+    palettesLoaded = true;
+    lastGridSystem = null; // force the swatch grid to rebuild now that data is in
+    lastGridQuery = null;
+    render();
+  }).catch((err) => {
+    console.error('Failed to load color palettes:', err);
+    els.swatchGrid.innerHTML = '<div class="swatch-grid-message">Failed to load color palettes.</div>';
+  });
 
   const els = {
     editorActions: document.getElementById('editor-actions'),
@@ -70,6 +50,8 @@
     segSurface: document.getElementById('seg-surface'),
     wallsIndicator: document.getElementById('walls-indicator'),
     ceilingIndicator: document.getElementById('ceiling-indicator'),
+    swatchSearch: document.getElementById('swatch-search'),
+    hueNav: document.getElementById('hue-nav'),
     swatchGrid: document.getElementById('swatch-grid'),
     historyBlock: document.getElementById('history-block'),
     historyRow: document.getElementById('history-row')
@@ -83,13 +65,17 @@
     applied: { walls: null, ceiling: null },
     history: [],
     sliderPct: 50,
-    isDragging: false
+    isDragging: false,
+    swatchQuery: ''
   };
 
   let origCanvas = null; // pristine, never modified — used for the "before" side
   let currentCanvas = null; // latest AI-painted state — used for the "after" side and as the base for the next paint call
   let requestSeq = 0; // guards against out-of-order responses if paints are fired in quick succession
   let toastTimer = null;
+  let searchDebounce = null;
+  let lastGridSystem = null; // guards against rebuilding thousands of swatch nodes on every render()
+  let lastGridQuery = null;
   let sample1Canvas = null;
   let sample2Canvas = null;
 
@@ -180,19 +166,37 @@
   // image-editing model, which repaints the chosen surface in place (no local
   // detection, masking, or recoloring — the model does the whole job).
 
+  const REPAINT_TIMEOUT_MS = 100_000;
+
   async function repaintRemote(canvas, surface, color) {
     const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-    const res = await fetch('/api/repaint', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ image: dataUrl, surface, colorHex: color.hex, colorName: `${color.code} ${color.name}` })
-    });
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      throw new Error(body.error || `Repaint request failed (${res.status})`);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REPAINT_TIMEOUT_MS);
+    try {
+      const res = await fetch('/api/repaint', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image: dataUrl, surface, colorHex: color.hex, colorName: `${color.code} ${color.name}` }),
+        signal: controller.signal
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || `Repaint request failed (${res.status})`);
+      }
+      const { image } = await res.json();
+      return await loadImageElement(image);
+    } finally {
+      clearTimeout(timer);
     }
-    const { image } = await res.json();
-    return loadImageElement(image);
+  }
+
+  // A plain `fetch()` throws a generic TypeError ("Failed to fetch") for connection-level
+  // failures — those are usually transient (e.g. Docker Desktop's network proxy dropping a
+  // slow long-running request) rather than a real rejection from our server or the model, so
+  // they're worth a couple of automatic retries. An AbortError from our own timeout is treated
+  // the same way. Anything else (a proper error response, a bad image) fails immediately.
+  function isRetryableNetworkError(err) {
+    return err.name === 'AbortError' || err instanceof TypeError;
   }
 
   function loadImageElement(src) {
@@ -226,9 +230,27 @@
     els.processingLabel.textContent = `Painting ${surfaceLabel} with AI…`;
     render();
 
+    const W = currentCanvas.width, H = currentCanvas.height;
+    const maxAttempts = 3;
+
     try {
-      const W = currentCanvas.width, H = currentCanvas.height;
-      const img = await repaintRemote(currentCanvas, surface, color);
+      let img;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          img = await repaintRemote(currentCanvas, surface, color);
+          break;
+        } catch (err) {
+          const isLastAttempt = attempt === maxAttempts;
+          if (!isRetryableNetworkError(err)) throw err;
+          if (isLastAttempt) {
+            throw err.name === 'AbortError'
+              ? new Error('The request timed out. Please try again.')
+              : new Error('Lost connection to the server. Please try again.');
+          }
+          els.processingLabel.textContent = `Painting ${surfaceLabel} with AI… (retrying, connection dropped)`;
+          await new Promise((r) => setTimeout(r, 800 * attempt));
+        }
+      }
       if (seq !== requestSeq) return; // a newer paint request superseded this one
 
       const next = document.createElement('canvas'); next.width = W; next.height = H;
@@ -272,29 +294,93 @@
       els.activeColorLabel.textContent = `${label} · ${activeColor.code} ${activeColor.name}`;
     }
 
-    els.swatchGrid.classList.toggle('busy', state.processing);
-    els.historyRow.classList.toggle('busy', state.processing);
-
     renderSwatchGrid();
     renderHistory();
     renderSlider();
   }
 
+  function hueSectionId(group) {
+    return `hue-${group.toLowerCase()}`;
+  }
+
+  // Rebuilding the full grid is expensive with 2000+ swatches, so it only
+  // happens when the palette system or search query actually changed; every
+  // other render() (e.g. toggling walls/ceiling, starting/finishing a paint)
+  // just flips the existing buttons' disabled state instead of rebuilding.
   function renderSwatchGrid() {
-    const palette = PALETTES[state.paletteSystem];
+    if (!state.hasImage) return;
+
+    const rebuildNeeded = state.paletteSystem !== lastGridSystem || state.swatchQuery !== lastGridQuery;
+    if (!rebuildNeeded) {
+      for (const btn of els.swatchGrid.querySelectorAll('.swatch')) btn.disabled = state.processing;
+      return;
+    }
+    lastGridSystem = state.paletteSystem;
+    lastGridQuery = state.swatchQuery;
+
     els.swatchGrid.innerHTML = '';
-    for (const item of palette) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'swatch';
-      btn.disabled = state.processing;
-      btn.innerHTML = `
-        <div class="swatch-chip" style="background:${item.hex}"></div>
-        <div class="swatch-code">${item.code}</div>
-        <div class="swatch-name">${item.name}</div>
-      `;
-      btn.addEventListener('click', () => applyColor(item));
-      els.swatchGrid.appendChild(btn);
+    if (!palettesLoaded) {
+      els.swatchGrid.innerHTML = '<div class="swatch-grid-message">Loading colors…</div>';
+      els.hueNav.innerHTML = '';
+      return;
+    }
+
+    const palette = PALETTES[state.paletteSystem];
+    const query = state.swatchQuery.trim().toLowerCase();
+    const filtered = query
+      ? palette.filter((c) => c.code.toLowerCase().includes(query) || c.name.toLowerCase().includes(query))
+      : palette;
+
+    const byGroup = new Map();
+    for (const item of filtered) {
+      if (!byGroup.has(item.hueGroup)) byGroup.set(item.hueGroup, []);
+      byGroup.get(item.hueGroup).push(item);
+    }
+
+    const presentGroups = HUE_ORDER.filter((g) => byGroup.has(g));
+    els.hueNav.innerHTML = '';
+    for (const group of presentGroups) {
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = 'hue-pill';
+      pill.textContent = `${group} · ${byGroup.get(group).length}`;
+      pill.addEventListener('click', () => {
+        document.getElementById(hueSectionId(group))?.scrollIntoView({ behavior: 'instant', block: 'start' });
+      });
+      els.hueNav.appendChild(pill);
+    }
+
+    for (const group of presentGroups) {
+      const section = document.createElement('div');
+      section.className = 'swatch-section';
+      section.id = hueSectionId(group);
+
+      const title = document.createElement('div');
+      title.className = 'swatch-section-title';
+      title.textContent = `${group} · ${byGroup.get(group).length}`;
+      section.appendChild(title);
+
+      const grid = document.createElement('div');
+      grid.className = 'swatch-section-grid';
+      for (const item of byGroup.get(group)) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'swatch';
+        btn.disabled = state.processing;
+        btn.innerHTML = `
+          <div class="swatch-chip" style="background:${item.hex}"></div>
+          <div class="swatch-code">${item.code}</div>
+          <div class="swatch-name">${item.name}</div>
+        `;
+        btn.addEventListener('click', () => applyColor(item));
+        grid.appendChild(btn);
+      }
+      section.appendChild(grid);
+      els.swatchGrid.appendChild(section);
+    }
+
+    if (!presentGroups.length) {
+      els.swatchGrid.innerHTML = '<div class="swatch-grid-message">No colors match your search.</div>';
     }
   }
 
@@ -355,6 +441,14 @@
   els.segSurface.addEventListener('change', (e) => {
     state.activeSurface = e.target.value;
     render();
+  });
+  els.swatchSearch.addEventListener('input', (e) => {
+    const value = e.target.value;
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(() => {
+      state.swatchQuery = value;
+      render();
+    }, 150);
   });
 
   els.btnNewPhoto.addEventListener('click', () => {

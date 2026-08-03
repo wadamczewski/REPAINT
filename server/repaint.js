@@ -1,46 +1,86 @@
+import sharp from 'sharp';
+
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 
-function buildPrompt(surface, colorHex, colorName) {
+function buildPrompt(surface, colorHex, colorName, isRetry) {
   const label = surface === 'ceiling' ? 'ceiling' : 'walls';
-  return [
+  const lines = [
     `Repaint only the ${label} in this room photo to the exact solid color ${colorHex} (${colorName}).`,
+    `This is the critical requirement: the ${label} in your output image MUST look visibly and unmistakably repainted in ${colorHex} compared to the input — a result that looks identical or nearly identical to the original photo is a failed edit, even if the ${label} area is small, partially hidden behind furniture, or in shadow. Find every visible painted-wall-like surface, including thin strips and areas glimpsed between or above objects, and recolor it.`,
     `Keep everything else in the photo pixel-for-pixel unchanged: same camera framing and resolution, same furniture, floor, windows, doors, trim, other surfaces, and objects.`,
     `Preserve the original photographic lighting, shadows, highlights, and surface texture/grain on the ${label} — only change its hue/color, as if it were repainted in real life.`,
     `Do not add, remove, or move any object. Do not stylize, crop, or otherwise alter the photo.`
-  ].join(' ');
+  ];
+  if (isRetry) {
+    lines.unshift(
+      `Your previous attempt returned the photo with no visible change to the ${label} — that was rejected as a failed edit. Do not repeat that: this time you must actually alter the ${label} pixels to the new color.`
+    );
+  }
+  return lines.join(' ');
 }
 
-export async function repaintSurface({ imageDataUrl, surface, colorHex, colorName }) {
-  const apiKey = process.env.OPENROUTER_API_KEY;
-  if (!apiKey) {
-    const err = new Error('OPENROUTER_API_KEY is not configured');
-    err.code = 'NO_API_KEY';
-    throw err;
-  }
-  const model = process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash-image';
+const REQUEST_TIMEOUT_MS = 90_000;
+const DIFF_SAMPLE_SIZE = 32; // decode both images down to this square for a cheap pixel-diff
+const MIN_MEAN_DIFF = 6; // per-channel 0-255 scale; below this the edit is considered a no-op
 
-  const res = await fetch(OPENROUTER_URL, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-      'HTTP-Referer': 'https://repaint.local',
-      'X-Title': 'REPAINT paint visualizer'
-    },
-    body: JSON.stringify({
-      model,
-      modalities: ['image', 'text'],
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'image_url', image_url: { url: imageDataUrl } },
-            { type: 'text', text: buildPrompt(surface, colorHex, colorName) }
-          ]
-        }
-      ]
-    })
-  });
+async function meanAbsDiff(imageDataUrlA, imageDataUrlB) {
+  const toRaw = (dataUrl) => {
+    const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+    return sharp(Buffer.from(base64, 'base64'))
+      .resize(DIFF_SAMPLE_SIZE, DIFF_SAMPLE_SIZE, { fit: 'fill' })
+      .removeAlpha()
+      .raw()
+      .toBuffer();
+  };
+  const [a, b] = await Promise.all([toRaw(imageDataUrlA), toRaw(imageDataUrlB)]);
+  let sum = 0;
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) sum += Math.abs(a[i] - b[i]);
+  return sum / len;
+}
+
+async function callOpenRouter({ apiKey, model, imageDataUrl, surface, colorHex, colorName, isRetry }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  let res;
+  try {
+    res = await fetch(OPENROUTER_URL, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        'HTTP-Referer': 'https://repaint.local',
+        'X-Title': 'REPAINT paint visualizer'
+      },
+      body: JSON.stringify({
+        model,
+        modalities: ['image', 'text'],
+        temperature: 0.4,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'image_url', image_url: { url: imageDataUrl } },
+              { type: 'text', text: buildPrompt(surface, colorHex, colorName, isRetry) }
+            ]
+          }
+        ]
+      })
+    });
+  } catch (e) {
+    if (e.name === 'AbortError') {
+      const err = new Error('The AI model took too long to respond.');
+      err.code = 'TIMEOUT';
+      throw err;
+    }
+    const err = new Error(`Could not reach OpenRouter: ${e.message}`);
+    err.code = 'NETWORK_ERROR';
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!res.ok) {
     const body = await res.text().catch(() => '');
@@ -59,5 +99,36 @@ export async function repaintSurface({ imageDataUrl, surface, colorHex, colorNam
     throw err;
   }
 
-  return { image };
+  return image;
+}
+
+export async function repaintSurface({ imageDataUrl, surface, colorHex, colorName }) {
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  if (!apiKey) {
+    const err = new Error('OPENROUTER_API_KEY is not configured');
+    err.code = 'NO_API_KEY';
+    throw err;
+  }
+  const model = process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash-image';
+
+  // The model occasionally returns the photo essentially unchanged (a "no-op" edit).
+  // Decode both images down to a tiny thumbnail and compare pixels to catch that case,
+  // and retry once with a more insistent prompt before giving up.
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const image = await callOpenRouter({ apiKey, model, imageDataUrl, surface, colorHex, colorName, isRetry: attempt > 1 });
+
+    let diff;
+    try {
+      diff = await meanAbsDiff(imageDataUrl, image);
+    } catch {
+      return { image }; // if we can't decode for comparison, trust the model's response
+    }
+
+    if (diff >= MIN_MEAN_DIFF) return { image };
+    if (attempt === 2) {
+      const err = new Error('The AI model returned the photo without visibly changing it. Try again or pick a different color.');
+      err.code = 'NO_VISIBLE_CHANGE';
+      throw err;
+    }
+  }
 }

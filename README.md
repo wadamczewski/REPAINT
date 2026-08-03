@@ -20,6 +20,15 @@ few seconds and calls the model each time.
 5. If the request fails (missing key, model error, etc.) the app shows an error toast and leaves
    the image as it was — there's no local fallback.
 
+## Color data
+
+`public/data/ral-colors.json` and `public/data/pantone-colors.json` hold the full RAL Classic
+(216 colors) and a Pantone-inspired (2,310 colors) dataset, each pre-tagged with a `hueGroup`
+(Neutrals/Reds/Oranges/Yellows/Greens/Teals/Blues/Purples/Pinks) computed from HSL hue at build
+time. The client fetches both on load and groups the swatch grid by hue, with quick-jump pills and
+a name/code search. These are approximate, unofficial hex mappings sourced from public open-data
+repositories, not the official Pantone/RAL color references.
+
 ## Setup
 
 ```bash

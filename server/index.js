@@ -34,7 +34,7 @@ app.post('/api/repaint', async (req, res) => {
     res.json(result);
   } catch (err) {
     console.error('[repaint]', err.code || '', err.message);
-    const status = err.code === 'NO_API_KEY' ? 503 : 502;
+    const status = { NO_API_KEY: 503, TIMEOUT: 504 }[err.code] || 502;
     res.status(status).json({ error: err.message, code: err.code || 'REPAINT_FAILED' });
   }
 });
