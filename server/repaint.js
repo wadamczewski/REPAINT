@@ -5,15 +5,16 @@ const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 function buildPrompt(surface, colorHex, colorName, isRetry) {
   const label = surface === 'ceiling' ? 'ceiling' : 'walls';
   const lines = [
+    `This is a targeted photo edit, not a scene recreation: you are given one specific photograph and must return the exact same photograph with only the ${label} recolored. Do not reinterpret, redraw, reimagine, or regenerate the room — treat every pixel outside the ${label} as fixed input data to copy through unchanged.`,
     `Repaint only the ${label} in this room photo to the exact solid color ${colorHex} (${colorName}).`,
     `This is the critical requirement: the ${label} in your output image MUST look visibly and unmistakably repainted in ${colorHex} compared to the input — a result that looks identical or nearly identical to the original photo is a failed edit, even if the ${label} area is small, partially hidden behind furniture, or in shadow. Find every visible painted-wall-like surface, including thin strips and areas glimpsed between or above objects, and recolor it.`,
-    `Keep everything else in the photo pixel-for-pixel unchanged: same camera framing and resolution, same furniture, floor, windows, doors, trim, other surfaces, and objects.`,
+    `Keep everything else in the photo pixel-for-pixel unchanged: the exact same camera viewpoint, zoom level, framing, and crop; the same room layout, structural columns/pillars, window count and positions, ceiling grid, furniture, floor, doors, trim, other surfaces, and objects, in the same positions and proportions. Do not add, remove, resize, or relocate anything — including elements you might assume are missing or out of frame.`,
     `Preserve the original photographic lighting, shadows, highlights, and surface texture/grain on the ${label} — only change its hue/color, as if it were repainted in real life.`,
-    `Do not add, remove, or move any object. Do not stylize, crop, or otherwise alter the photo.`
+    `Do not stylize, crop, zoom, or otherwise alter the photo.`
   ];
   if (isRetry) {
     lines.unshift(
-      `Your previous attempt returned the photo with no visible change to the ${label} — that was rejected as a failed edit. Do not repeat that: this time you must actually alter the ${label} pixels to the new color.`
+      `Your previous attempt returned the photo with no visible change to the ${label} — that was rejected as a failed edit. Do not repeat that: this time you must actually alter the ${label} pixels to the new color, while still keeping strictly to a single targeted recolor of the ${label} and nothing else.`
     );
   }
   return lines.join(' ');
@@ -81,7 +82,7 @@ async function callOpenRouter({ apiKey, model, imageDataUrl, surface, colorHex, 
       body: JSON.stringify({
         model,
         modalities: ['image', 'text'],
-        temperature: 0.4,
+        temperature: isRetry ? 0.7 : 0.4,
         image_config: aspectRatio ? { aspect_ratio: aspectRatio } : undefined,
         messages: [
           {
