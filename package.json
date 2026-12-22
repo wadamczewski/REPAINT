@@ -2,15 +2,13 @@
   "name": "paint-visualizer",
   "version": "1.0.0",
   "private": true,
-  "description": "REPAINT — upload a room photo, detect walls/ceiling with an LLM, and preview paint colors.",
+  "description": "REPAINT — upload a room photo and preview paint colors on its walls and ceiling, entirely in the browser.",
   "type": "module",
   "scripts": {
     "start": "node server/index.js",
     "dev": "node --watch server/index.js"
   },
   "dependencies": {
-    "dotenv": "^16.4.5",
-    "express": "^4.19.2",
-    "sharp": "^0.35.3"
+    "express": "^4.19.2"
   }
 }

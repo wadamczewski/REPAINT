@@ -1,3 +1,5 @@
+import { coverage, paintSurface } from './recolor.js';
+
 (() => {
   'use strict';
 
@@ -70,8 +72,8 @@
   };
 
   let origCanvas = null; // pristine, never modified — used for the "before" side
-  let currentCanvas = null; // latest AI-painted state — used for the "after" side and as the base for the next paint call
-  let requestSeq = 0; // guards against out-of-order responses if paints are fired in quick succession
+  let currentCanvas = null; // origCanvas with state.applied painted on — the "after" side
+  let requestSeq = 0; // invalidates a paint that is still waiting for the masks when the photo or colors are reset
   let toastTimer = null;
   let searchDebounce = null;
   let lastGridSystem = null; // guards against rebuilding thousands of swatch nodes on every render()
@@ -141,6 +143,7 @@
     state.processing = false;
     state.applied = { walls: null, ceiling: null };
     state.history = [];
+    analyze(); // start right away, so the masks are usually ready by the first color pick
     render();
     renderAfter();
     renderBefore();
@@ -159,11 +162,6 @@
     toastTimer = setTimeout(() => els.toast.classList.add('hidden'), 5000);
   }
 
-  // The model isn't guaranteed to return the exact input resolution/aspect ratio. Drawing it
-  // in with a plain drawImage(img, 0, 0, W, H) would non-uniformly stretch it to fit, warping
-  // geometry (monitors, desks, etc). Instead scale uniformly to cover the target box and crop
-  // any overflow, centered — same framing, no distortion, at the cost of a possibly slightly
-  // tighter crop than the original.
   function drawCover(img, W, H) {
     const canvas = document.createElement('canvas');
     canvas.width = W; canvas.height = H;
@@ -174,50 +172,90 @@
     return canvas;
   }
 
-  // ---------- painting: every color pick sends the current image to an AI ----------
-  // image-editing model, which repaints the chosen surface in place (no local
-  // detection, masking, or recoloring — the model does the whole job).
+  // ---------- wall/ceiling detection: a segmentation model running in a Worker ----------
+  // The photo never leaves the browser. Each photo is analyzed once; after that every
+  // color pick is plain pixel math (see recolor.js).
 
-  const REPAINT_TIMEOUT_MS = 100_000;
+  const MODEL_INPUT_SIZE = 512;
+  const MIN_COVERAGE = 0.003; // below this share of the photo, treat the surface as not visible
 
-  async function repaintRemote(canvas, surface, color) {
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REPAINT_TIMEOUT_MS);
-    try {
-      const res = await fetch('/api/repaint', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image: dataUrl, surface, colorHex: color.hex, colorName: `${color.code} ${color.name}` }),
-        signal: controller.signal
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || `Repaint request failed (${res.status})`);
+  let worker = null;
+  let analysisSeq = 0;
+  let analysis = null; // { id, promise, masks, resolve, reject } for the current photo
+
+  function getWorker() {
+    if (worker) return worker;
+    const w = new Worker(new URL('./segment-worker.js', import.meta.url), { type: 'module' });
+    // After any failure the worker is discarded, so the next attempt reloads everything cleanly.
+    const fail = (message) => {
+      if (worker !== w) return;
+      w.terminate();
+      worker = null;
+      modelProgress = null;
+      const failed = analysis;
+      analysis = null;
+      failed?.reject(new Error(message));
+    };
+    w.onmessage = ({ data }) => {
+      if (data.type === 'progress') {
+        modelProgress = data.loaded < data.total ? data.loaded / data.total : null;
+        updateProcessingLabel();
+      } else if (data.type === 'error') {
+        fail(data.message);
+      } else if (analysis && data.id === analysis.id) { // otherwise: masks of a photo already replaced
+        analysis.masks = { walls: data.walls, ceiling: data.ceiling };
+        analysis.resolve(analysis.masks);
       }
-      const { image } = await res.json();
-      return await loadImageElement(image);
-    } finally {
-      clearTimeout(timer);
+    };
+    w.onerror = (e) => {
+      e.preventDefault();
+      fail(e.message || 'The detection model could not be started');
+    };
+    worker = w;
+    return w;
+  }
+
+  let modelProgress = null; // 0-1 while the model is downloading
+
+  function updateProcessingLabel() {
+    els.processingLabel.textContent = modelProgress === null
+      ? `Finding the ${state.activeSurface}…`
+      : `Downloading the model… ${Math.round(modelProgress * 100)}%`;
+  }
+
+  function getPixels(canvas) {
+    return canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+  }
+
+  function analyze() {
+    const small = document.createElement('canvas');
+    small.width = MODEL_INPUT_SIZE; small.height = MODEL_INPUT_SIZE;
+    const ctx = small.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(origCanvas, 0, 0, MODEL_INPUT_SIZE, MODEL_INPUT_SIZE);
+
+    const current = { id: ++analysisSeq, masks: null };
+    current.promise = new Promise((resolve, reject) => { current.resolve = resolve; current.reject = reject; });
+    current.promise.catch((err) => console.error('Wall detection failed:', err.message));
+    analysis = current;
+
+    const guide = getPixels(origCanvas).data.buffer;
+    const input = getPixels(small).data.buffer;
+    getWorker().postMessage(
+      { id: current.id, width: origCanvas.width, height: origCanvas.height, guide, input },
+      [guide, input]
+    );
+    return current;
+  }
+
+  // Always repaints from the untouched original, so trying many colors never degrades the photo.
+  function composite(applied, masks) {
+    const src = getPixels(origCanvas);
+    const out = new ImageData(new Uint8ClampedArray(src.data), src.width, src.height);
+    for (const surface of ['walls', 'ceiling']) {
+      if (applied[surface]) paintSurface(src.data, out.data, masks[surface], applied[surface].hex);
     }
-  }
-
-  // A plain `fetch()` throws a generic TypeError ("Failed to fetch") for connection-level
-  // failures — those are usually transient (e.g. Docker Desktop's network proxy dropping a
-  // slow long-running request) rather than a real rejection from our server or the model, so
-  // they're worth a couple of automatic retries. An AbortError from our own timeout is treated
-  // the same way. Anything else (a proper error response, a bad image) fails immediately.
-  function isRetryableNetworkError(err) {
-    return err.name === 'AbortError' || err instanceof TypeError;
-  }
-
-  function loadImageElement(src) {
-    return new Promise((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error('Could not decode the returned image'));
-      img.src = src;
-    });
+    currentCanvas.getContext('2d').putImageData(out, 0, 0);
   }
 
   function renderAfter() {
@@ -234,48 +272,35 @@
   }
 
   async function applyColor(color) {
-    if (state.processing) return; // avoid overlapping edits stepping on each other
+    if (state.processing) return; // still waiting for the masks from an earlier pick
     const surface = state.activeSurface;
     const seq = ++requestSeq;
-    const surfaceLabel = surface === 'ceiling' ? 'ceiling' : 'walls';
-    state.processing = true;
-    els.processingLabel.textContent = `Painting ${surfaceLabel} with AI…`;
-    render();
-
-    const W = currentCanvas.width, H = currentCanvas.height;
-    const maxAttempts = 3;
 
     try {
-      let img;
-      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        try {
-          img = await repaintRemote(currentCanvas, surface, color);
-          break;
-        } catch (err) {
-          const isLastAttempt = attempt === maxAttempts;
-          if (!isRetryableNetworkError(err)) throw err;
-          if (isLastAttempt) {
-            throw err.name === 'AbortError'
-              ? new Error('The request timed out. Please try again.')
-              : new Error('Lost connection to the server. Please try again.');
-          }
-          els.processingLabel.textContent = `Painting ${surfaceLabel} with AI… (retrying, connection dropped)`;
-          await new Promise((r) => setTimeout(r, 800 * attempt));
-        }
+      const job = analysis || analyze(); // a failed analysis is retried on the next pick
+      let masks = job.masks;
+      if (!masks) {
+        state.processing = true;
+        updateProcessingLabel();
+        render();
+        masks = await job.promise;
+        if (seq !== requestSeq) return; // photo or colors were reset in the meantime
       }
-      if (seq !== requestSeq) return; // a newer paint request superseded this one
 
-      currentCanvas = drawCover(img, W, H);
+      if (coverage(masks[surface]) < MIN_COVERAGE) {
+        showToast(`No ${surface} found in this photo.`);
+        return;
+      }
 
-      state.applied = { ...state.applied, [surface]: color };
-      let history = state.history.filter((h) => h.hex !== color.hex);
-      history = [{ ...color }, ...history].slice(0, 8);
-      state.history = history;
+      const applied = { ...state.applied, [surface]: color };
+      composite(applied, masks);
+      state.applied = applied;
+      state.history = [{ ...color }, ...state.history.filter((h) => h.hex !== color.hex)].slice(0, 8);
       renderAfter();
     } catch (err) {
       if (seq !== requestSeq) return;
-      console.error('AI repaint failed:', err.message);
-      showToast(`Couldn't paint ${surfaceLabel}: ${err.message}`);
+      console.error('Repaint failed:', err.message);
+      showToast(`Couldn't paint the ${surface}: ${err.message}`);
     } finally {
       if (seq === requestSeq) {
         state.processing = false;
@@ -461,7 +486,7 @@
 
   els.btnNewPhoto.addEventListener('click', () => {
     requestSeq++; // cancel any in-flight paint
-    origCanvas = null; currentCanvas = null;
+    origCanvas = null; currentCanvas = null; analysis = null;
     state.hasImage = false;
     state.processing = false;
     state.applied = { walls: null, ceiling: null };
@@ -502,4 +527,5 @@
   });
 
   render();
+  getWorker(); // start downloading the model right away, before a photo is chosen
 })();

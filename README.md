@@ -1,10 +1,9 @@
 # REPAINT — Paint visualizer
 
-Upload a room photo (or pick a sample), pick a Pantone or RAL swatch, and an AI image-editing
-model repaints the selected surface (walls or ceiling) directly in the photo — preserving the
-original lighting, shadows, and texture. There is no local detection or recoloring: every color
-pick sends the current photo to the model and gets a freshly repainted image back, so it takes a
-few seconds and calls the model each time.
+Upload a room photo (or pick a sample), pick a Pantone or RAL swatch, and see it on the walls or
+ceiling, with the photo's original lighting, shadows, and texture. Everything runs in the browser:
+a small segmentation model finds the surfaces and plain pixel math recolors them. The photo is never
+uploaded, and there is no API key and no per-image cost.
 
 ## Screenshots
 
@@ -22,17 +21,42 @@ Sample room B, walls repainted Pantone 19-4052 Classic Blue (found via the palet
 
 ## How it works
 
-1. On upload, the browser just displays the photo — no processing happens yet.
-2. Picking a swatch POSTs the current image, the target surface (`walls`/`ceiling`), and the
-   chosen color to `/api/repaint`.
-3. The server calls an OpenRouter image-editing model, instructing it to repaint only that
-   surface to the exact color while keeping everything else — framing, furniture, other
-   surfaces, and the original lighting/shadows/texture — unchanged (`server/repaint.js`).
-4. The returned image becomes the new "after" state, and is used as the base for the next edit
-   (so wall and ceiling colors stack), while the original photo is kept untouched for the "before"
-   side of the slider.
-5. If the request fails (missing key, model error, etc.) the app shows an error toast and leaves
-   the image as it was — there's no local fallback.
+1. When a photo is loaded, a Web Worker (`public/segment-worker.js`) runs PP-MobileSeg-Base through
+   ONNX Runtime Web (WebAssembly). The model labels each area with one of the 150 ADE20K classes;
+   the app uses `wall` and `ceiling`.
+2. The model works at 512×512, so its borders are coarse. Only the areas it is sure about are kept,
+   and a watershed grows them until they meet on the real edges in the full-size photo.
+3. Picking a swatch recolors the masked pixels (`public/recolor.js`): each pixel's brightness
+   relative to the surface's typical brightness is applied to the new color, in linear light.
+4. Wall and ceiling colors are always painted onto the untouched original, so they combine freely
+   and trying many colors never degrades the photo.
+
+Two large files are downloaded from public hosts as soon as the page opens, then kept in the browser's
+Cache Storage for later visits:
+
+| File | Source | Download |
+|---|---|---|
+| Model | Hugging Face | 24 MB |
+| ONNX Runtime WebAssembly binary | jsDelivr, with unpkg as a fallback | about 3 MB compressed (15 MB unpacked) |
+
+Both are pinned to an exact version and verified by SHA-256. These hosts see the visitor's IP address,
+as with any download, but never the photo. If they are unreachable on a first visit, the app can't paint.
+The runtime's small JavaScript loader is served with the app, because imported scripts can't be verified
+by hash in a worker. When upgrading it, update the URLs, size, and hash in `public/segment-worker.js` too.
+
+Each photo is analyzed once (about a second on a recent laptop); after that, colors apply instantly.
+
+### Limitations
+
+- White-on-white scenes are the hardest: white cabinets, door frames, or crown molding next to a
+  white wall can be partly painted, or a sliver of wall can be missed.
+- All walls are painted together; there is no way to pick a single wall or correct the mask by hand.
+
+### Third-party files
+
+- [PP-MobileSeg-Base](https://huggingface.co/srom5/pp-mobileseg-base-ade20k-onnx), Apache-2.0,
+  originally from [PaddleSeg](https://github.com/PaddlePaddle/PaddleSeg); not stored in this repository
+- `public/vendor/onnxruntime/`: JavaScript loader of onnxruntime-web 1.31.1, MIT
 
 ## Color data
 
@@ -43,40 +67,23 @@ time. The client fetches both on load and groups the swatch grid by hue, with qu
 a name/code search. These are approximate, unofficial hex mappings sourced from public open-data
 repositories, not the official Pantone/RAL color references.
 
-## Configuration
-
-The server reads its config from a `.env` file in the project root (loaded via `dotenv`, see
-`server/index.js`). It's gitignored, so it's never committed — copy the template and fill it in:
-
-```bash
-cp .env.example .env
-```
-
-Then open `.env` and set:
-
-| Variable | Required | Description |
-|---|---|---|
-| `OPENROUTER_API_KEY` | Yes | Your OpenRouter API key — get one at https://openrouter.ai/keys. Without it, `/api/repaint` returns a 503 and the app can't recolor anything. |
-| `OPENROUTER_MODEL` | No | Any image-editing-capable model slug on OpenRouter. Defaults to `google/gemini-2.5-flash-image`. |
-| `PORT` | No | Port the server listens on. Defaults to `3000`. |
-
 ## Running it
 
-**With Docker Desktop** (recommended — see `Dockerfile` / `docker-compose.yml`):
+The server only serves the static files in `public/`, so any static host works too (at the domain root). There is
+nothing to configure; `PORT` optionally changes the port (default `3000`).
+
+**With Docker Desktop**:
 
 ```bash
 docker compose up -d --build
 ```
 
-Compose reads `.env` automatically via `env_file` in `docker-compose.yml`, so it must exist (with
-`OPENROUTER_API_KEY` set) before you start the container. Re-run the same command after editing
-`.env` or the source to rebuild and pick up changes.
-
-**Without Docker**, straight on your machine:
+**Without Docker**:
 
 ```bash
 npm install
 npm start
 ```
 
-Either way, open http://localhost:3000.
+Either way, open http://localhost:3000. For other hosts, serve the app over HTTP(S); opening
+`index.html` as a file doesn't work, because browsers block module workers there.

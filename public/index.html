@@ -41,7 +41,7 @@
         <div>
           <div class="tag tag-accent">Paint visualizer</div>
           <h1>See any wall<br>in any color.</h1>
-          <p class="lede">Upload a room photo, pick a Pantone or RAL color, and an AI image model repaints the wall or ceiling directly in the photo — preserving lighting, shadows and texture. Drag to compare before/after.</p>
+          <p class="lede">Upload a room photo, pick a Pantone or RAL color, and see it on your walls or ceiling — with the original lighting, shadows and texture. Everything runs in your browser; your photo never leaves your device. Drag to compare before/after.</p>
         </div>
 
         <div class="drop" id="dropzone">
@@ -89,7 +89,7 @@
 
           <div class="processing-overlay" id="processing-overlay">
             <div class="spinner"></div>
-            <div class="processing-label" id="processing-label">Painting with AI…</div>
+            <div class="processing-label" id="processing-label">Finding the walls…</div>
           </div>
 
           <div class="toast hidden" id="toast"></div>
@@ -133,7 +133,7 @@
           <div class="history-row" id="history-row"></div>
         </div>
 
-        <div class="footnote">216 RAL Classic and 2,310 Pantone-inspired swatches, grouped by hue — approximate, not official color references. Each color pick sends the photo to an AI image model, which repaints the chosen surface — this takes a few seconds and results may vary.</div>
+        <div class="footnote">216 RAL Classic and 2,310 Pantone-inspired swatches, grouped by hue — approximate, not official color references. Walls and ceiling are detected by a model running in your browser (under 30 MB, downloaded from Hugging Face and jsDelivr on first visit) — your photo is never uploaded. Detection may miss edges or include nearby surfaces.</div>
       </aside>
 
     </section>
@@ -141,6 +141,6 @@
   </main>
 </div>
 
-<script src="app.js"></script>
+<script type="module" src="app.js"></script>
 </body>
 </html>
