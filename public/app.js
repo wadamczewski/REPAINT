@@ -48,6 +48,12 @@ import { coverage, paintSurface } from './recolor.js';
     processingOverlay: document.getElementById('processing-overlay'),
     processingLabel: document.getElementById('processing-label'),
     toast: document.getElementById('toast'),
+    downloadDialog: document.getElementById('download-dialog'),
+    downloadTitle: document.getElementById('download-title'),
+    downloadText: document.getElementById('download-text'),
+    downloadProgress: document.getElementById('download-progress'),
+    downloadPercent: document.getElementById('download-percent'),
+    btnRetryDownload: document.getElementById('btn-retry-download'),
     segPalette: document.getElementById('seg-palette'),
     segSurface: document.getElementById('seg-surface'),
     wallsIndicator: document.getElementById('walls-indicator'),
@@ -176,7 +182,7 @@ import { coverage, paintSurface } from './recolor.js';
   // The photo never leaves the browser. Each photo is analyzed once; after that every
   // color pick is plain pixel math (see recolor.js).
 
-  const MODEL_INPUT_SIZE = 512;
+  const MODEL_INPUT_SIZE = 640;
   const MIN_COVERAGE = 0.003; // below this share of the photo, treat the surface as not visible
 
   let worker = null;
@@ -191,20 +197,27 @@ import { coverage, paintSurface } from './recolor.js';
       if (worker !== w) return;
       w.terminate();
       worker = null;
-      modelProgress = null;
+      downloading = false;
       const failed = analysis;
       analysis = null;
       failed?.reject(new Error(message));
     };
     w.onmessage = ({ data }) => {
       if (data.type === 'progress') {
-        modelProgress = data.loaded < data.total ? data.loaded / data.total : null;
-        updateProcessingLabel();
-      } else if (data.type === 'error') {
+        showDownload(data.loaded, data.total);
+      } else if (data.type === 'load-error') {
         fail(data.message);
-      } else if (analysis && data.id === analysis.id) { // otherwise: masks of a photo already replaced
-        analysis.masks = { walls: data.walls, ceiling: data.ceiling };
-        analysis.resolve(analysis.masks);
+        showDownloadError(data.message);
+      } else if (analysis && data.id === analysis.id) { // otherwise it's about a photo already replaced
+        if (data.type === 'step') {
+          analysis.progress = data.step / data.steps;
+          updateProcessingLabel();
+        } else if (data.type === 'error') {
+          fail(data.message);
+        } else {
+          analysis.masks = { walls: data.walls, ceiling: data.ceiling };
+          analysis.resolve(analysis.masks);
+        }
       }
     };
     w.onerror = (e) => {
@@ -215,35 +228,88 @@ import { coverage, paintSurface } from './recolor.js';
     return w;
   }
 
-  let modelProgress = null; // 0-1 while the model is downloading
-
   function updateProcessingLabel() {
-    els.processingLabel.textContent = modelProgress === null
-      ? `Finding the ${state.activeSurface}…`
-      : `Downloading the model… ${Math.round(modelProgress * 100)}%`;
+    const progress = analysis?.progress;
+    els.processingLabel.textContent = `Finding the ${state.activeSurface}…${progress ? ` ${Math.round(progress * 100)}%` : ''}`;
+  }
+
+  // ---------- download dialog ----------
+
+  let downloading = false;
+
+  function openDownloadDialog() {
+    if (!els.downloadDialog.open) els.downloadDialog.showModal();
+  }
+
+  function showDownload(loaded, total) {
+    if (!downloading) {
+      downloading = true;
+      els.downloadTitle.textContent = 'Getting things ready';
+      els.downloadText.textContent = 'Downloading the model that finds your walls and ceiling: about 350 MB, only the first time. It runs on your device, so your photos stay with you.';
+      els.downloadProgress.classList.remove('hidden');
+      els.btnRetryDownload.classList.add('hidden');
+      openDownloadDialog();
+    }
+    els.downloadProgress.value = loaded / total;
+    els.downloadPercent.textContent = `${Math.floor(loaded / total * 100)}%`;
+    if (loaded >= total) {
+      downloading = false;
+      els.downloadDialog.close();
+    }
+  }
+
+  function showDownloadError(message) {
+    downloading = false;
+    els.downloadTitle.textContent = 'The model could not be loaded';
+    els.downloadText.textContent = `${message}. Check your connection and try again.`;
+    els.downloadProgress.classList.add('hidden');
+    els.downloadPercent.textContent = '';
+    els.btnRetryDownload.classList.remove('hidden');
+    openDownloadDialog();
   }
 
   function getPixels(canvas) {
     return canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
   }
 
-  function analyze() {
+  // Squares of the photo for the model, whose input is a square too: the whole photo (padded),
+  // then overlapping parts as high (or wide) as the photo, then smaller ones for detail.
+  function viewsOf(canvas) {
+    const W = canvas.width, H = canvas.height;
+    const starts = (length, side) => {
+      const count = Math.max(1, Math.ceil((length - side) / (side * 0.75)) + 1);
+      return Array.from({ length: count }, (_, i) => Math.round(i * (length - side) / Math.max(1, count - 1)));
+    };
+    const views = [{ level: 0, x: 0, y: 0, side: Math.max(W, H) }];
+    [Math.min(W, H), Math.round(Math.min(W, H) / 1.6)].forEach((side, i) => {
+      for (const y of starts(H, side)) for (const x of starts(W, side)) views.push({ level: i + 1, x, y, side });
+    });
     const small = document.createElement('canvas');
     small.width = MODEL_INPUT_SIZE; small.height = MODEL_INPUT_SIZE;
-    const ctx = small.getContext('2d');
+    const ctx = small.getContext('2d', { willReadFrequently: true });
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(origCanvas, 0, 0, MODEL_INPUT_SIZE, MODEL_INPUT_SIZE);
+    for (const v of views) {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, MODEL_INPUT_SIZE, MODEL_INPUT_SIZE);
+      const scale = MODEL_INPUT_SIZE / v.side;
+      const w = Math.min(v.side, W - v.x), h = Math.min(v.side, H - v.y);
+      ctx.drawImage(canvas, v.x, v.y, w, h, 0, 0, w * scale, h * scale);
+      v.pixels = getPixels(small).data.buffer;
+    }
+    return views;
+  }
 
-    const current = { id: ++analysisSeq, masks: null };
+  function analyze() {
+    const current = { id: ++analysisSeq, masks: null, progress: 0 };
     current.promise = new Promise((resolve, reject) => { current.resolve = resolve; current.reject = reject; });
     current.promise.catch((err) => console.error('Wall detection failed:', err.message));
     analysis = current;
 
     const guide = getPixels(origCanvas).data.buffer;
-    const input = getPixels(small).data.buffer;
+    const views = viewsOf(origCanvas);
     getWorker().postMessage(
-      { id: current.id, width: origCanvas.width, height: origCanvas.height, guide, input },
-      [guide, input]
+      { id: current.id, width: origCanvas.width, height: origCanvas.height, guide, views },
+      [guide, ...views.map((v) => v.pixels)]
     );
     return current;
   }
@@ -281,6 +347,7 @@ import { coverage, paintSurface } from './recolor.js';
       let masks = job.masks;
       if (!masks) {
         state.processing = true;
+        if (downloading) openDownloadDialog(); // it may have been dismissed with Escape
         updateProcessingLabel();
         render();
         masks = await job.promise;
@@ -501,6 +568,10 @@ import { coverage, paintSurface } from './recolor.js';
     state.applied = { walls: null, ceiling: null };
     render();
     renderAfter();
+  });
+  els.btnRetryDownload.addEventListener('click', () => {
+    els.downloadDialog.close();
+    if (origCanvas) analyze(); else getWorker();
   });
   els.btnExport.addEventListener('click', () => {
     const url = els.canvasAfter.toDataURL('image/png');

@@ -1,32 +1,39 @@
 // Finds the walls and the ceiling in a photo, entirely on the user's device.
 // Runs in a Worker so inference and mask refinement never block the page.
 //
-// in:  { id, width, height, guide: ArrayBuffer (RGBA, full size), input: ArrayBuffer (RGBA, 512x512) }
-// out: { type: 'progress', loaded, total } | { type: 'masks', id, walls, ceiling } | { type: 'error', id, message }
+// in:  { id, width, height, guide: RGBA buffer of the whole photo,
+//        views: [{ level, x, y, side, pixels: RGBA buffer, 640x640 }] }
+//        views are squares of the photo at growing magnification; level 0 is the whole photo
+// out: { type: 'progress', loaded, total }      while downloading
+//      { type: 'load-error', message }          the model couldn't be downloaded or started
+//      { type: 'step', id, step, steps }        one view of the photo is done
+//      { type: 'masks', id, walls, ceiling } | { type: 'error', id, message }
 
-import * as ort from './vendor/onnxruntime/ort.wasm.min.mjs';
+import * as ort from './vendor/onnxruntime/ort.webgpu.min.mjs';
 
-// The two large files come from public hosts. Each is pinned to an exact version and checked
+// The large files come from public hosts. Each is pinned to an exact version and checked
 // against its hash, so nothing changed or tampered with over there can ever run here.
-const MODEL = {
-  urls: ['https://huggingface.co/srom5/pp-mobileseg-base-ade20k-onnx/resolve/3d2263fef56e6e9ad46292c76df5bde354ff9261/pp-mobileseg-base.onnx'],
-  bytes: 24_139_151,
-  sha256: '7ce5e6dd5ca4496bab5b995dc14b6c5218d48f75c0abbb5c90093473614c033f'
-};
+const WEIGHTS_URL = 'https://raw.githubusercontent.com/wadamczewski/REPAINT/0722d02a9aed6d69fffbffc705f09ac71caad200/weights/';
+const WEIGHTS = [
+  ['1.bin', 80_289_792, '5fe8dd8d0f4386f616c830a9ec3654c79decbbc8e5733708ff76df04141fa7ee'],
+  ['2.bin', 79_806_464, 'baa284bb86e71e1cbc8f23f1d31262ef7b0461902749279764e429fb608a3244'],
+  ['3.bin', 81_887_232, 'f4ea89d9981bc290d5d5ec2257f9d0632023ac6e4a8d92add559b77147ef5297'],
+  ['4.bin', 81_367_120, 'ab17d06e20eca37cd0e5844174f3fe124dfa0c40b5397312e843ede9b53fe6e8']
+].map(([name, bytes, sha256]) => ({ name, urls: [WEIGHTS_URL + name], bytes, sha256 }));
+// The model itself, without its weights. Made together with them by scripts/build-model.py.
+const GRAPH_URL = new URL('./models/eomt-large-640.onnx', import.meta.url);
 // Must be the same onnxruntime-web version as the two .mjs files in vendor/onnxruntime.
 const RUNTIME = {
   urls: [
-    'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.wasm',
-    'https://unpkg.com/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.wasm'
+    'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.asyncify.wasm',
+    'https://unpkg.com/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.asyncify.wasm'
   ],
-  bytes: 14_848_852,
-  sha256: '4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d'
+  bytes: 28_747_738,
+  sha256: 'ca319e9539cd0f1e291cf56074760121eaf39650f5dbf84b6e52c07f4b2944ec'
 };
 const CACHE_NAME = 'repaint-files';
-const SIZE = 512; // the model's fixed input and output resolution
-const CLASSES = 150;
-const WALL = 0; // ADE20K class indices
-const CEILING = 5;
+const SIZE = 640; // the model's fixed input resolution
+const OUT = 160; // its output is a quarter of that
 const MEAN = [0.485, 0.456, 0.406];
 const STD = [0.229, 0.224, 0.225];
 
@@ -34,12 +41,32 @@ ort.env.wasm.wasmPaths = new URL('./vendor/onnxruntime/', import.meta.url).href;
 ort.env.wasm.numThreads = 1; // threads would need cross-origin isolation headers
 
 const sessionPromise = loadSession();
-sessionPromise.catch(() => {}); // reported per request below
+sessionPromise.catch((err) => self.postMessage({ type: 'load-error', message: err.message }));
 
 async function loadSession() {
-  const [model, runtime] = await Promise.all([loadFile(MODEL), loadFile(RUNTIME)]);
+  const [runtime, graph, ...weights] = await Promise.all([loadFile(RUNTIME), loadGraph(), ...WEIGHTS.map(loadFile)]);
+  removeOutdatedFiles();
   ort.env.wasm.wasmBinary = runtime;
-  return ort.InferenceSession.create(model, { executionProviders: ['wasm'] });
+  const create = (provider) => ort.InferenceSession.create(graph, {
+    executionProviders: [provider],
+    externalData: WEIGHTS.map((file, i) => ({ path: file.name, data: weights[i] }))
+  });
+  if (await navigator.gpu?.requestAdapter().catch(() => null)) {
+    try {
+      const session = await create('webgpu');
+      await predict(session, new Uint8ClampedArray(SIZE * SIZE * 4)); // some GPUs only fail once they compute
+      return { session, maxLevel: Infinity };
+    } catch (err) {
+      console.warn('WebGPU failed, using the CPU instead:', err.message);
+    }
+  }
+  return { session: await create('wasm'), maxLevel: 1 }; // the CPU is too slow for the most detailed views
+}
+
+async function loadGraph() {
+  const res = await fetch(GRAPH_URL);
+  if (!res.ok) throw new Error(`Could not download the model graph (${res.status})`);
+  return new Uint8Array(await res.arrayBuffer());
 }
 
 async function loadFile(file) {
@@ -76,6 +103,17 @@ async function writeCached(file, bytes) {
   try {
     const cache = await caches.open(CACHE_NAME);
     await cache.put(file.urls[0], new Response(bytes));
+  } catch { /* see readCached */ }
+}
+
+// Frees the space taken by files that earlier versions of the app used.
+async function removeOutdatedFiles() {
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    const current = [...WEIGHTS, RUNTIME].map((file) => file.urls[0]);
+    for (const request of await cache.keys()) {
+      if (!current.includes(request.url)) await cache.delete(request);
+    }
   } catch { /* see readCached */ }
 }
 
@@ -127,54 +165,84 @@ function toTensor(rgba) {
   return new ort.Tensor('float32', data, [1, 3, SIZE, SIZE]);
 }
 
-// Softmax over all classes, keeping only the two surfaces we paint.
-function surfaceProbabilities(logits) {
-  const n = SIZE * SIZE;
-  const max = new Float32Array(n).fill(-Infinity);
-  for (let c = 0; c < CLASSES; c++) {
-    for (let i = 0, o = c * n; i < n; i++, o++) if (logits[o] > max[i]) max[i] = logits[o];
+async function predict(session, rgba) {
+  const results = await session.run({ [session.inputNames[0]]: toTensor(rgba) });
+  const output = results[session.outputNames[0]];
+  const data = await output.getData();
+  output.dispose();
+  return { walls: data.slice(0, OUT * OUT), ceiling: data.slice(OUT * OUT) };
+}
+
+// Averages the results of all views at the photo's full size. The whole photo gives context, the
+// magnified parts give detail; every level counts the same. Within a level, each part fades out
+// towards its borders, where the model sees the least context. `cell` is how many pixels of the
+// photo one model output covers at the highest magnification.
+async function detectSurfaces({ session, maxLevel }, { id, width: W, height: H, views }) {
+  const walls = new Float32Array(W * H);
+  const ceiling = new Float32Array(W * H);
+  const used = views.filter((view) => view.level <= maxLevel);
+  const levels = new Set(used.map((view) => view.level));
+  let step = 0;
+  for (const level of levels) {
+    const levelWalls = new Float32Array(W * H);
+    const levelCeiling = new Float32Array(W * H);
+    const weight = new Float32Array(W * H);
+    for (const view of used.filter((v) => v.level === level)) {
+      // Let newer messages in, and stop if another photo has been opened since.
+      await new Promise((resolve) => setTimeout(resolve));
+      if (id !== latestId) return null;
+      const p = await predict(session, new Uint8ClampedArray(view.pixels));
+      const { side } = view;
+      const samples = Array.from({ length: side }, (_, k) => sampleAt(k, side));
+      const fade = (k) => Math.min(k + 1, side - k) / side;
+      // The whole-photo view is a square around the photo, so part of it lies outside.
+      for (let y = 0; y < Math.min(side, H - view.y); y++) {
+        const [y0, y1, fy] = samples[y];
+        for (let x = 0; x < Math.min(side, W - view.x); x++) {
+          const [x0, x1, fx] = samples[x];
+          const mix = (m) => (m[y0 * OUT + x0] * (1 - fx) + m[y0 * OUT + x1] * fx) * (1 - fy)
+            + (m[y1 * OUT + x0] * (1 - fx) + m[y1 * OUT + x1] * fx) * fy;
+          const o = (view.y + y) * W + view.x + x;
+          const w = fade(y) * fade(x);
+          levelWalls[o] += w * mix(p.walls);
+          levelCeiling[o] += w * mix(p.ceiling);
+          weight[o] += w;
+        }
+      }
+      self.postMessage({ type: 'step', id, step: ++step, steps: used.length });
+    }
+    for (let i = 0; i < walls.length; i++) {
+      walls[i] += levelWalls[i] / weight[i] / levels.size;
+      ceiling[i] += levelCeiling[i] / weight[i] / levels.size;
+    }
   }
-  const sum = new Float32Array(n);
-  for (let c = 0; c < CLASSES; c++) {
-    for (let i = 0, o = c * n; i < n; i++, o++) sum[i] += Math.exp(logits[o] - max[i]);
-  }
-  const pick = (c) => {
-    const p = new Float32Array(n);
-    for (let i = 0, o = c * n; i < n; i++, o++) p[i] = Math.exp(logits[o] - max[i]) / sum[i];
-    return p;
-  };
-  return { walls: pick(WALL), ceiling: pick(CEILING) };
+  const cell = Math.min(...used.map((view) => view.side)) / OUT;
+  return { walls, ceiling, cell };
+}
+
+// Where position k of `length` falls between two model outputs: [lower, upper, fraction].
+function sampleAt(k, length) {
+  const v = Math.min(OUT - 1, Math.max(0, (k + 0.5) * OUT / length - 0.5));
+  const lower = Math.floor(v);
+  return [lower, Math.min(OUT - 1, lower + 1), v - lower];
 }
 
 // Labels used while refining. 0 means "undecided".
 const OTHER = 1, WALLS = 2, CEILING_LABEL = 3;
 
 // Keeps only the pixels the model is sure about: a confident class, away from any class border.
-function confidentMarkers({ walls, ceiling }) {
-  const n = SIZE * SIZE;
-  const labels = new Uint8Array(n);
-  for (let i = 0; i < n; i++) {
-    const other = 1 - walls[i] - ceiling[i];
-    if (walls[i] > 0.6) labels[i] = WALLS;
-    else if (ceiling[i] > 0.6) labels[i] = CEILING_LABEL;
-    else if (other > 0.6) labels[i] = OTHER;
-  }
+function confidentMarkers({ walls, ceiling, cell }, W, H) {
+  const n = W * H;
   const markers = new Uint8Array(n);
-  for (let y = 0; y < SIZE; y++) {
-    for (let x = 0; x < SIZE; x++) {
-      const label = labels[y * SIZE + x];
-      if (!label) continue;
-      const r = label === OTHER ? 2 : 5; // small objects on a wall need a thinner safety margin
-      let uniform = true;
-      for (let dy = -r; dy <= r && uniform; dy++) {
-        const yy = Math.min(SIZE - 1, Math.max(0, y + dy)) * SIZE;
-        for (let dx = -r; dx <= r; dx++) {
-          if (labels[yy + Math.min(SIZE - 1, Math.max(0, x + dx))] !== label) { uniform = false; break; }
-        }
-      }
-      if (uniform) markers[y * SIZE + x] = label;
-    }
-  }
+  const keep = (label, isConfident, margin) => {
+    const map = new Float32Array(n);
+    for (let i = 0; i < n; i++) map[i] = isConfident(i) ? 1 : 0;
+    const mean = boxMean(map, W, H, Math.max(1, Math.round(margin * cell)));
+    for (let i = 0; i < n; i++) if (mean[i] > 0.9999) markers[i] = label;
+  };
+  keep(OTHER, (i) => walls[i] + ceiling[i] < 0.4, 0.5); // thin, or small objects on a wall would be lost
+  keep(WALLS, (i) => walls[i] > 0.6, 1);
+  keep(CEILING_LABEL, (i) => ceiling[i] > 0.6, 1);
   return markers;
 }
 
@@ -222,43 +290,51 @@ function edgeStrength(rgba, W, H) {
   return out;
 }
 
-// Marker-based watershed: grows the confident regions over the undecided pixels, crossing
-// weak edges first, so regions end up meeting on the strongest edge between them.
-function watershed(markers, edges, W, H) {
-  const labels = new Uint8Array(W * H);
-  const next = new Int32Array(W * H); // linked-list FIFO per edge level
+// Marker-based watershed: grows the confident regions over the undecided pixels, cheapest first,
+// until they meet. Entering a pixel costs more across an edge in the photo and where the model
+// doubts the label. So borders follow real edges, and where there is none to follow (white trim
+// on a white wall) they stay smooth, along the line where the model is undecided.
+const EDGE_COST = 0.9, DOUBT_COST = 60;
+
+function watershed(markers, edges, { walls, ceiling }, W, H) {
+  const labels = markers.slice();
+  const undecided = labels.reduce((count, label) => count + (label ? 0 : 1), 0);
+  // One FIFO of (pixel, label) candidates per cost level, stored as linked lists.
+  const pixel = new Int32Array(undecided * 4);
+  const candidate = new Uint8Array(undecided * 4);
+  const next = new Int32Array(undecided * 4);
   const head = new Int32Array(256).fill(-1);
   const tail = new Int32Array(256).fill(-1);
-  const push = (i, level) => {
-    next[i] = -1;
-    if (head[level] < 0) head[level] = i; else next[tail[level]] = i;
-    tail[level] = i;
+  let used = 0;
+  const confidence = (i, label) => (
+    label === WALLS ? walls[i] : label === CEILING_LABEL ? ceiling[i] : 1 - walls[i] - ceiling[i]
+  );
+  const offer = (i, label, level) => {
+    if (labels[i]) return;
+    const cost = Math.round(EDGE_COST * edges[i] + DOUBT_COST * (1 - confidence(i, label)));
+    const at = Math.min(255, Math.max(level, cost));
+    pixel[used] = i;
+    candidate[used] = label;
+    next[used] = -1;
+    if (head[at] < 0) head[at] = used; else next[tail[at]] = used;
+    tail[at] = used++;
   };
-  for (let y = 0; y < H; y++) {
-    const my = Math.floor(y * SIZE / H) * SIZE;
-    for (let x = 0; x < W; x++) labels[y * W + x] = markers[my + Math.floor(x * SIZE / W)];
-  }
-  const undecidedNeighbors = (i, visit) => {
+  const offerNeighbors = (i, label, level) => {
     const x = i % W;
-    if (x > 0 && !labels[i - 1]) visit(i - 1);
-    if (x < W - 1 && !labels[i + 1]) visit(i + 1);
-    if (i >= W && !labels[i - W]) visit(i - W);
-    if (i < W * (H - 1) && !labels[i + W]) visit(i + W);
+    if (x > 0) offer(i - 1, label, level);
+    if (x < W - 1) offer(i + 1, label, level);
+    if (i >= W) offer(i - W, label, level);
+    if (i < W * (H - 1)) offer(i + W, label, level);
   };
-  for (let i = 0; i < labels.length; i++) {
-    if (!labels[i]) continue;
-    let border = false;
-    undecidedNeighbors(i, () => { border = true; });
-    if (border) push(i, 0);
-  }
+  for (let i = 0; i < markers.length; i++) if (markers[i]) offerNeighbors(i, markers[i], 0);
   for (let level = 0; level < 256;) {
-    const i = head[level];
-    if (i < 0) { level++; continue; }
-    head[level] = next[i];
-    undecidedNeighbors(i, (j) => {
-      labels[j] = labels[i];
-      push(j, Math.max(level, edges[j]));
-    });
+    const entry = head[level];
+    if (entry < 0) { level++; continue; }
+    head[level] = next[entry];
+    const i = pixel[entry];
+    if (labels[i]) continue;
+    labels[i] = candidate[entry];
+    offerNeighbors(i, labels[i], level);
   }
   return labels;
 }
@@ -275,26 +351,25 @@ function softMask(labels, label, W, H) {
   return out;
 }
 
-async function segment({ width: W, height: H, guide, input }) {
-  const session = await sessionPromise;
-  const tensor = toTensor(new Uint8ClampedArray(input));
-  const results = await session.run({ [session.inputNames[0]]: tensor });
-  const output = results[session.outputNames[0]];
-  const markers = confidentMarkers(surfaceProbabilities(output.data));
-  output.dispose();
-
-  const edges = edgeStrength(new Uint8ClampedArray(guide), W, H);
-  const labels = watershed(markers, edges, W, H);
+async function segment(photo) {
+  const { width: W, height: H } = photo;
+  const surfaces = await detectSurfaces(await sessionPromise, photo);
+  if (!surfaces) return null;
+  const markers = confidentMarkers(surfaces, W, H);
+  const edges = edgeStrength(new Uint8ClampedArray(photo.guide), W, H);
+  const labels = watershed(markers, edges, surfaces, W, H);
   return { walls: softMask(labels, WALLS, W, H), ceiling: softMask(labels, CEILING_LABEL, W, H) };
 }
 
 // One photo at a time: ONNX Runtime sessions don't support overlapping run() calls.
 let queue = Promise.resolve();
+let latestId = 0;
 self.onmessage = ({ data }) => {
+  latestId = data.id;
   queue = queue.then(async () => {
     try {
-      const { walls, ceiling } = await segment(data);
-      self.postMessage({ type: 'masks', id: data.id, walls, ceiling }, [walls.buffer, ceiling.buffer]);
+      const masks = await segment(data);
+      if (masks) self.postMessage({ type: 'masks', id: data.id, ...masks }, [masks.walls.buffer, masks.ceiling.buffer]);
     } catch (err) {
       self.postMessage({ type: 'error', id: data.id, message: err.message });
     }

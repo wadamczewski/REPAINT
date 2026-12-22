@@ -2,7 +2,7 @@
 
 Upload a room photo (or pick a sample), pick a Pantone or RAL swatch, and see it on the walls or
 ceiling, with the photo's original lighting, shadows, and texture. Everything runs in the browser:
-a small segmentation model finds the surfaces and plain pixel math recolors them. The photo is never
+a segmentation model finds the surfaces and plain pixel math recolors them. The photo is never
 uploaded, and there is no API key and no per-image cost.
 
 ## Screenshots
@@ -21,30 +21,40 @@ Sample room B, walls repainted Pantone 19-4052 Classic Blue (found via the palet
 
 ## How it works
 
-1. When a photo is loaded, a Web Worker (`public/segment-worker.js`) runs PP-MobileSeg-Base through
-   ONNX Runtime Web (WebAssembly). The model labels each area with one of the 150 ADE20K classes;
-   the app uses `wall` and `ceiling`.
-2. The model works at 512×512, so its borders are coarse. Only the areas it is sure about are kept,
-   and a watershed grows them until they meet on the real edges in the full-size photo.
+1. When a photo is loaded, a Web Worker (`public/segment-worker.js`) runs EoMT-L, a vision
+   transformer with 316 million parameters, through ONNX Runtime Web, on the GPU (WebGPU) where
+   available and on the CPU otherwise. It tells apart 150 kinds of surfaces and objects from the
+   ADE20K dataset; the app uses `wall` and `ceiling`. It looks at the photo at three
+   magnifications, about nine times in total (three on the CPU), and the results are averaged.
+2. The model's borders are coarse. Only the areas it is sure about are kept, and a watershed grows
+   them until they meet: on the edges in the photo, or, where there is no visible edge, where the
+   model is undecided.
 3. Picking a swatch recolors the masked pixels (`public/recolor.js`): each pixel's brightness
    relative to the surface's typical brightness is applied to the new color, in linear light.
 4. Wall and ceiling colors are always painted onto the untouched original, so they combine freely
    and trying many colors never degrades the photo.
 
-Two large files are downloaded from public hosts as soon as the page opens, then kept in the browser's
-Cache Storage for later visits:
+The large files are downloaded from public hosts as soon as the page opens, behind a dialog with a
+progress bar, then kept in the browser's Cache Storage for later visits:
 
 | File | Source | Download |
 |---|---|---|
-| Model | Hugging Face | 24 MB |
-| ONNX Runtime WebAssembly binary | jsDelivr, with unpkg as a fallback | about 3 MB compressed (15 MB unpacked) |
+| Model weights, in four parts | `weights/` in this repository, through raw.githubusercontent.com | 323 MB |
+| ONNX Runtime WebAssembly binary | jsDelivr, with unpkg as a fallback | about 6 MB compressed (29 MB unpacked) |
 
-Both are pinned to an exact version and verified by SHA-256. These hosts see the visitor's IP address,
+All are pinned to an exact version and verified by SHA-256. These hosts see the visitor's IP address,
 as with any download, but never the photo. If they are unreachable on a first visit, the app can't paint.
 The runtime's small JavaScript loader is served with the app, because imported scripts can't be verified
 by hash in a worker. When upgrading it, update the URLs, size, and hash in `public/segment-worker.js` too.
 
-Each photo is analyzed once (about a second on a recent laptop); after that, colors apply instantly.
+`scripts/build-model.py` makes the weights and the graph in `public/models/` from the published
+1.27 GB model: it stores the weights in 8 bits, writes a few operations in a form that is fast on
+WebGPU, and drops all outputs but the two surfaces. On test photos 98-99.9% of the pixels get the
+same label as with the original.
+
+Each photo is analyzed once: about 15 seconds on an Apple M1 Pro GPU, and two to three minutes
+without WebGPU. After that, colors apply instantly. The model needs roughly 1-2 GB of memory, so
+older phones may not be able to run it.
 
 ### Limitations
 
@@ -54,8 +64,10 @@ Each photo is analyzed once (about a second on a recent laptop); after that, col
 
 ### Third-party files
 
-- [PP-MobileSeg-Base](https://huggingface.co/srom5/pp-mobileseg-base-ade20k-onnx), Apache-2.0,
-  originally from [PaddleSeg](https://github.com/PaddlePaddle/PaddleSeg); not stored in this repository
+- `weights/` and `public/models/`: derived from
+  [EoMT-L 640 for ADE20K](https://huggingface.co/tue-mps/ade20k_panoptic_eomt_large_640) by the Mobile
+  Perception Systems Lab at TU/e, MIT, built on [DINOv2](https://github.com/facebookresearch/dinov2),
+  Apache-2.0 (see the licenses in `public/models/`)
 - `public/vendor/onnxruntime/`: JavaScript loader of onnxruntime-web 1.31.1, MIT
 
 ## Color data

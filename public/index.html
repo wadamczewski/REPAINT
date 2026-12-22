@@ -133,13 +133,21 @@
           <div class="history-row" id="history-row"></div>
         </div>
 
-        <div class="footnote">216 RAL Classic and 2,310 Pantone-inspired swatches, grouped by hue — approximate, not official color references. Walls and ceiling are detected by a model running in your browser (under 30 MB, downloaded from Hugging Face and jsDelivr on first visit) — your photo is never uploaded. Detection may miss edges or include nearby surfaces.</div>
+        <div class="footnote">216 RAL Classic and 2,310 Pantone-inspired swatches, grouped by hue — approximate, not official color references. Walls and ceiling are detected by a model running in your browser (about 350 MB, downloaded from GitHub and jsDelivr on first visit) — your photo is never uploaded. Detection may miss edges or include nearby surfaces.</div>
       </aside>
 
     </section>
 
   </main>
 </div>
+
+<dialog class="download-dialog" id="download-dialog" aria-labelledby="download-title" aria-describedby="download-text">
+  <h2 id="download-title">Getting things ready</h2>
+  <p id="download-text" role="status"></p>
+  <progress id="download-progress" max="1" value="0" aria-label="Download progress"></progress>
+  <div class="download-percent" id="download-percent"></div>
+  <button type="button" class="btn btn-primary hidden" id="btn-retry-download">Try again</button>
+</dialog>
 
 <script type="module" src="app.js"></script>
 </body>
