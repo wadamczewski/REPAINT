@@ -59,6 +59,8 @@ import { coverage, paintSurface } from './recolor.js';
     downloadProgress: document.getElementById('download-progress'),
     downloadPercent: document.getElementById('download-percent'),
     btnRetryDownload: document.getElementById('btn-retry-download'),
+    exportDialog: document.getElementById('export-dialog'),
+    exportSupport: document.getElementById('export-support'),
     segPalette: document.getElementById('seg-palette'),
     segSurface: document.getElementById('seg-surface'),
     wallsIndicator: document.getElementById('walls-indicator'),
@@ -624,6 +626,13 @@ import { coverage, paintSurface } from './recolor.js';
     const url = els.canvasAfter.toDataURL('image/png');
     const a = document.createElement('a'); a.href = url; a.download = 'repaint.png';
     document.body.appendChild(a); a.click(); a.remove();
+    els.exportDialog.showModal();
+  });
+  els.exportSupport.addEventListener('click', () => els.exportDialog.close());
+  els.exportDialog.addEventListener('click', (e) => { // a click on the backdrop, not on the padding
+    const r = els.exportDialog.getBoundingClientRect();
+    const isInside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+    if (e.target === els.exportDialog && !isInside) els.exportDialog.close();
   });
 
   function updateSliderFromClientX(clientX) {

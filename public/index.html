@@ -155,6 +155,17 @@
   <button type="button" class="btn btn-primary hidden" id="btn-retry-download" data-i18n="download.retry" autofocus>Try again</button>
 </dialog>
 
+<dialog class="download-dialog" id="export-dialog" aria-labelledby="export-title" aria-describedby="export-text">
+  <h2 id="export-title" data-i18n="exported.title">Your picture is downloading</h2>
+  <p id="export-text" data-i18n="exported.text">REPAINT is free and has no ads. If it helped you pick a color, you can buy me a coffee.</p>
+  <form method="dialog" class="dialog-actions">
+    <a class="btn btn-primary" id="export-support" href="https://ko-fi.com/wadamczewski"
+       target="_blank" rel="noopener noreferrer" data-i18n="support"
+       aria-label="Buy me a coffee on Ko-fi (opens in a new tab)" data-i18n-aria-label="support.label">Buy me a coffee</a>
+    <button class="btn btn-secondary" data-i18n="exported.close" autofocus>Close</button>
+  </form>
+</dialog>
+
 <script type="module" src="app.js"></script>
 </body>
 </html>
