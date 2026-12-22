@@ -55,7 +55,7 @@ p { margin: 0; }
 
 /* — top bar — */
 .topbar {
-  display: flex; align-items: center; justify-content: space-between;
+  display: flex; align-items: center; gap: var(--space-3);
   padding: 0 var(--space-5); height: 56px; border-bottom: 2px solid var(--color-divider);
   flex-shrink: 0;
 }
@@ -66,6 +66,14 @@ p { margin: 0; }
 }
 .brand-mark { display: block; flex-shrink: 0; }
 .topbar-actions { display: flex; gap: var(--space-3); align-items: center; }
+
+@media (max-width: 600px) {
+  .topbar {
+    flex-wrap: wrap; height: auto; min-height: 56px;
+    gap: var(--space-2); padding-block: var(--space-2);
+  }
+  .topbar-actions { flex-basis: 100%; flex-wrap: wrap; gap: var(--space-2); }
+}
 
 /* — buttons — */
 .btn {
@@ -81,6 +89,7 @@ p { margin: 0; }
 .btn-primary:hover { background: #dd2b0f; }
 .btn-secondary { border-color: var(--color-divider); }
 .btn-secondary:hover { background: color-mix(in srgb, var(--color-text) 7%, transparent); }
+.btn-support { margin-inline-start: auto; white-space: nowrap; }
 .btn-ghost { color: var(--color-accent); padding-inline: var(--space-1); }
 .btn-ghost:hover { background: color-mix(in srgb, var(--color-accent) 10%, transparent); }
 
