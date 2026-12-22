@@ -1,9 +1,9 @@
 """Builds the wall and ceiling model the app downloads: weights/*.bin and public/models/*.onnx.
 
 Source: tue-mps/ade20k_panoptic_eomt_large_640 (EoMT-L, MIT), 1.27 GB in 32-bit floats.
-The result is about 345 MB: weights in 8 bits, and only the wall and ceiling probabilities as output.
+The result is about 192 MB: weights in 4 bits, and only the wall and ceiling probabilities as output.
 
-    pip install torch transformers onnx onnxscript
+    pip install torch transformers onnx onnxscript onnxruntime
     python scripts/build-model.py
 
 It prints the size and SHA-256 of every part. After a change, commit the weights first, then put
@@ -18,12 +18,13 @@ import onnx
 import torch
 from onnx import helper, numpy_helper
 from onnx.external_data_helper import set_external_data
+from onnxruntime.quantization.matmul_nbits_quantizer import DefaultWeightOnlyQuantConfig, MatMulNBitsQuantizer
 from transformers import EomtForUniversalSegmentation
 
 SOURCE = "tue-mps/ade20k_panoptic_eomt_large_640"
 REVISION = "4d0ace83675d88497d6c4a10e17a0f46047685a5"
 WALL, CEILING = 0, 5  # ADE20K class indices
-PARTS = 4  # GitHub refuses files over 100 MB
+PARTS = 4  # downloaded side by side; GitHub refuses files over 100 MB
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WEIGHTS = ROOT / "weights"
 GRAPH = ROOT / "public/models/eomt-large-640.onnx"
@@ -99,30 +100,15 @@ def export(path):
 
 
 def quantize(model):
-    """Stores the weights of all matrix products in 8 bits, with one scale per output column.
+    """Stores the weights of all matrix products in 4 bits, with a scale and offset per 32 weights.
 
-    They are widened again on the GPU right before use. ONNX Runtime also has an operator that
-    computes with 8-bit weights directly (MatMulNBits), but on WebGPU it is four times slower.
+    ONNX Runtime computes with these directly (MatMulNBits). Its 8-bit version is four times
+    slower on WebGPU, so don't just raise the number of bits.
     """
-    graph = model.graph
-    tensors = {t.name: t for t in graph.initializer}
-    nodes = []
-    for node in graph.node:
-        if node.op_type == "MatMul" and node.input[1] in tensors:
-            tensor = tensors.pop(node.input[1])
-            weights = numpy_helper.to_array(tensor)
-            scale = np.maximum(np.abs(weights).max(axis=0) / 127, 1e-12).astype(np.float32)
-            graph.initializer.remove(tensor)
-            graph.initializer.extend([
-                numpy_helper.from_array(np.round(weights / scale).astype(np.int8), tensor.name + "_int8"),
-                numpy_helper.from_array(scale, tensor.name + "_scale"),
-            ])
-            nodes.append(helper.make_node(
-                "DequantizeLinear", [tensor.name + "_int8", tensor.name + "_scale"], [tensor.name],
-                name=tensor.name + "_widen", axis=1))
-        nodes.append(node)
-    del graph.node[:]
-    graph.node.extend(nodes)
+    config = DefaultWeightOnlyQuantConfig(block_size=32, is_symmetric=False, accuracy_level=4, bits=4)
+    quantizer = MatMulNBitsQuantizer(model, algo_config=config)
+    quantizer.process()
+    model = quantizer.model.model
     # What is left in floating point is stored in half precision and widened when the model loads.
     casts = []
     for tensor in list(model.graph.initializer):
