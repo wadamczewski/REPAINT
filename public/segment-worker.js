@@ -13,12 +13,12 @@ import * as ort from './vendor/onnxruntime/ort.webgpu.min.mjs';
 
 // The large files come from public hosts. Each is pinned to an exact version and checked
 // against its hash, so nothing changed or tampered with over there can ever run here.
-const WEIGHTS_URL = 'https://raw.githubusercontent.com/wadamczewski/REPAINT/0722d02a9aed6d69fffbffc705f09ac71caad200/weights/';
+const WEIGHTS_URL = 'https://raw.githubusercontent.com/wadamczewski/REPAINT/22a817807d19ba2cce12a5dd90d27298babd3248/weights/';
 const WEIGHTS = [
-  ['1.bin', 80_289_792, '5fe8dd8d0f4386f616c830a9ec3654c79decbbc8e5733708ff76df04141fa7ee'],
-  ['2.bin', 79_806_464, 'baa284bb86e71e1cbc8f23f1d31262ef7b0461902749279764e429fb608a3244'],
-  ['3.bin', 81_887_232, 'f4ea89d9981bc290d5d5ec2257f9d0632023ac6e4a8d92add559b77147ef5297'],
-  ['4.bin', 81_367_120, 'ab17d06e20eca37cd0e5844174f3fe124dfa0c40b5397312e843ede9b53fe6e8']
+  ['1.bin', 48_078_848, '21e3063947a5ade908fa5888b155db04dd98157a49b3a4d8b52a12093e6b5a6d'],
+  ['2.bin', 47_579_136, '249d31871532c0a1ed14d0790c1eab3f272011fae84baf8944abcc78443bb46c'],
+  ['3.bin', 49_201_152, 'aa9facba90a9e0835ccef2cd9ac959f6550bd192af834bcb29770e64bd00eca3'],
+  ['4.bin', 47_075_328, '56163a3084bb9fbdbd79fe93cff81bae194298f82d1887de6c7d7b0d021e62a9']
 ].map(([name, bytes, sha256]) => ({ name, urls: [WEIGHTS_URL + name], bytes, sha256 }));
 // The model itself, without its weights. Made together with them by scripts/build-model.py.
 const GRAPH_URL = new URL('./models/eomt-large-640.onnx', import.meta.url);

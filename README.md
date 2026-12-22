@@ -39,7 +39,7 @@ progress bar, then kept in the browser's Cache Storage for later visits:
 
 | File | Source | Download |
 |---|---|---|
-| Model weights, in four parts | `weights/` in this repository, through raw.githubusercontent.com | 323 MB |
+| Model weights, in four parts | `weights/` in this repository, through raw.githubusercontent.com | 192 MB |
 | ONNX Runtime WebAssembly binary | jsDelivr, with unpkg as a fallback | about 6 MB compressed (29 MB unpacked) |
 
 All are pinned to an exact version and verified by SHA-256. These hosts see the visitor's IP address,
@@ -48,9 +48,9 @@ The runtime's small JavaScript loader is served with the app, because imported s
 by hash in a worker. When upgrading it, update the URLs, size, and hash in `public/segment-worker.js` too.
 
 `scripts/build-model.py` makes the weights and the graph in `public/models/` from the published
-1.27 GB model: it stores the weights in 8 bits, writes a few operations in a form that is fast on
-WebGPU, and drops all outputs but the two surfaces. On test photos 98-99.9% of the pixels get the
-same label as with the original.
+1.27 GB model: it stores the weights in 4 bits, writes a few operations in a form that is fast on
+WebGPU, and drops all outputs but the two surfaces. On 14 test photos 98.6-99.8% of the pixels
+get the same label as with the original.
 
 Each photo is analyzed once: about 15 seconds on an Apple M1 Pro GPU, and two to three minutes
 without WebGPU. After that, colors apply instantly. The model needs roughly 1-2 GB of memory, so

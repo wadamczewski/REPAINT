@@ -1,6 +1,6 @@
 eomt-large-640.onnx and the files in /weights are derived from
 https://huggingface.co/tue-mps/ade20k_panoptic_eomt_large_640 (EoMT, https://github.com/tue-mps/eomt).
-Changes: weights reduced to 8 bits, output limited to walls and ceiling. EoMT builds on DINOv2
+Changes: weights reduced to 4 bits, output limited to walls and ceiling. EoMT builds on DINOv2
 (https://github.com/facebookresearch/dinov2), Apache License 2.0, see LICENSE-DINOv2.
 
 MIT License

@@ -245,7 +245,7 @@ import { coverage, paintSurface } from './recolor.js';
     if (!downloading) {
       downloading = true;
       els.downloadTitle.textContent = 'Getting things ready';
-      els.downloadText.textContent = 'Downloading the model that finds your walls and ceiling: about 350 MB, only the first time. It runs on your device, so your photos stay with you.';
+      els.downloadText.textContent = 'Downloading the model that finds your walls and ceiling: about 200 MB, only the first time. It runs on your device, so your photos stay with you.';
       els.downloadProgress.classList.remove('hidden');
       els.btnRetryDownload.classList.add('hidden');
       openDownloadDialog();
