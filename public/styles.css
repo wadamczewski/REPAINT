@@ -193,6 +193,7 @@ p { margin: 0; }
 .canvas-pane { display: flex; align-items: center; justify-content: center; padding: var(--space-6); overflow: hidden; }
 .stage-wrap {
   position: relative; max-width: 100%; max-height: 100%; cursor: ew-resize;
+  touch-action: none; /* a finger drags the slider instead of scrolling */
   box-shadow: var(--shadow-lg);
 }
 .stage-wrap.dragging { box-shadow: 0 0 0 4px color-mix(in oklch, var(--color-accent) 35%, transparent), var(--shadow-lg); }
@@ -298,6 +299,42 @@ p { margin: 0; }
   width: max-content; max-width: calc(100% - 2 * var(--space-4));
   background: var(--color-text); color: var(--color-bg); padding: var(--space-2) var(--space-4);
   font-size: 0.8rem; font-weight: 600; box-shadow: var(--shadow-md); z-index: 5;
+}
+
+/* — editor on narrow screens: the photo stays on top, the colors scroll below it — */
+@media (max-width: 560px), (max-width: 768px) and (orientation: portrait) {
+  .app { min-height: 100dvh; } /* 100vh would reach under the browser's address bar */
+  .view-editor { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .canvas-pane { padding: var(--space-3) var(--space-4); }
+  /* The canvas sets the size of the wrapper, so tall photos keep their proportions. */
+  .stage-wrap { max-height: none; }
+  .stage-wrap canvas { width: auto; max-width: 100%; max-height: min(40dvh, max(160px, 100dvh - 380px)); }
+  .stage-wrap .canvas-before { width: 100%; height: 100%; max-height: none; }
+  .active-color-badge { max-width: calc(100% - 2 * var(--space-3)); }
+  .processing-label { max-width: calc(100% - 2 * var(--space-3)); text-align: center; }
+
+  .sidebar {
+    min-height: 0; border-left: 0; border-top: 2px solid var(--color-divider);
+    padding: var(--space-4); gap: var(--space-4); overscroll-behavior: contain;
+    flex-flow: row wrap; align-content: flex-start;
+  }
+  /* Palette and surface share a row where they fit, which leaves more room for the colors. */
+  .sidebar > * { flex: 0 0 100%; min-width: 0; }
+  .sidebar > :nth-child(-n + 2) { flex-basis: auto; }
+  .swatch-section-grid { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); }
+  .swatch-search { font-size: 16px; } /* iOS zooms in on fields with smaller text */
+}
+
+/* On the smallest phones the top bar would take four rows and leave little room for the colors. */
+@media (max-width: 360px) {
+  .topbar .brand { font-size: 0; gap: 0; } /* only the logo */
+  .topbar .btn { padding-inline: 5px; font-size: 12px; }
+  .topbar .btn-ghost { padding-inline: 2px; }
+  .topbar-actions { gap: var(--space-1); }
+  .corner-tag { bottom: var(--space-2); }
+  .corner-tag-left { left: var(--space-2); }
+  .corner-tag-right { right: var(--space-2); }
+  .corner-tag .tag { padding-inline: 6px; }
 }
 
 /* — download dialog — */
