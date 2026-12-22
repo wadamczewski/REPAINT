@@ -5,9 +5,9 @@
 //        views: [{ level, x, y, side, pixels: RGBA buffer, 640x640 }] }
 //        views are squares of the photo at growing magnification; level 0 is the whole photo
 // out: { type: 'progress', loaded, total }      while downloading
-//      { type: 'load-error', message }          the model couldn't be downloaded or started
+//      { type: 'load-error', message, reason, params }   the model couldn't be downloaded or started
 //      { type: 'step', id, step, steps }        one view of the photo is done
-//      { type: 'masks', id, walls, ceiling } | { type: 'error', id, message }
+//      { type: 'masks', id, walls, ceiling } | { type: 'error', id, message, reason, params }
 
 import * as ort from './vendor/onnxruntime/ort.webgpu.min.mjs';
 
@@ -41,7 +41,16 @@ ort.env.wasm.wasmPaths = new URL('./vendor/onnxruntime/', import.meta.url).href;
 ort.env.wasm.numThreads = 1; // threads would need cross-origin isolation headers
 
 const sessionPromise = loadSession();
-sessionPromise.catch((err) => self.postMessage({ type: 'load-error', message: err.message }));
+sessionPromise.catch((err) => self.postMessage({ type: 'load-error', ...describe(err) }));
+
+// Errors are shown in the visitor's language, so besides an English message for the console they
+// carry a `reason`, which the page translates. Errors from elsewhere don't have one.
+function downloadError(reason, message, params) {
+  return Object.assign(new Error(message), { reason, params });
+}
+function describe({ message, reason, params }) {
+  return { message, reason, params };
+}
 
 async function loadSession() {
   const [runtime, graph, ...weights] = await Promise.all([loadFile(RUNTIME), loadGraph(), ...WEIGHTS.map(loadFile)]);
@@ -64,8 +73,7 @@ async function loadSession() {
 }
 
 async function loadGraph() {
-  const res = await fetch(GRAPH_URL);
-  if (!res.ok) throw new Error(`Could not download the model graph (${res.status})`);
+  const res = await fetchFile(GRAPH_URL);
   return new Uint8Array(await res.arrayBuffer());
 }
 
@@ -127,17 +135,24 @@ function reportProgress(file, loaded) {
   self.postMessage({ type: 'progress', loaded: done, total });
 }
 
+async function fetchFile(url, options) {
+  const host = new URL(url).hostname;
+  const res = await fetch(url, options)
+    .catch(() => { throw downloadError('unreachable', `Could not reach ${host}`, { host }); });
+  if (!res.ok) throw downloadError('status', `Could not download from ${host} (${res.status})`, { host, status: res.status });
+  return res;
+}
+
 async function download(url, file) {
   reportProgress(file, 0);
-  const name = new URL(url).hostname;
-  const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer' })
-    .catch(() => { throw new Error(`Could not reach ${name}`); });
-  if (!res.ok) throw new Error(`Could not download from ${name} (${res.status})`);
+  const host = new URL(url).hostname;
+  const res = await fetchFile(url, { credentials: 'omit', referrerPolicy: 'no-referrer' });
   const chunks = [];
   let loaded = 0;
   const reader = res.body.getReader();
   for (;;) {
-    const { done, value } = await reader.read();
+    const { done, value } = await reader.read()
+      .catch(() => { throw downloadError('unreachable', `The connection to ${host} was lost`, { host }); });
     if (done) break;
     chunks.push(value);
     loaded += value.length;
@@ -146,7 +161,7 @@ async function download(url, file) {
   const bytes = new Uint8Array(loaded);
   let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-  if (!await isIntact(bytes, file)) throw new Error(`The file from ${name} is damaged`);
+  if (!await isIntact(bytes, file)) throw downloadError('damaged', `The file from ${host} is damaged`, { host });
   return bytes;
 }
 
@@ -632,7 +647,7 @@ self.onmessage = ({ data }) => {
       const masks = await segment(data);
       if (masks) self.postMessage({ type: 'masks', id: data.id, ...masks }, [masks.walls.buffer, masks.ceiling.buffer]);
     } catch (err) {
-      self.postMessage({ type: 'error', id: data.id, message: err.message });
+      self.postMessage({ type: 'error', id: data.id, ...describe(err) });
     }
   });
 };

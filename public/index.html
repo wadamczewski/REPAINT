@@ -8,6 +8,9 @@
 <link rel="mask-icon" href="favicon.svg" color="#ec3013">
 <meta name="theme-color" content="#ec3013">
 <link rel="stylesheet" href="styles.css">
+<link rel="modulepreload" href="i18n.js">
+<link rel="modulepreload" href="translations.js">
+<link rel="modulepreload" href="language-menu.js">
 </head>
 <body>
 
@@ -23,14 +26,16 @@
       </svg>
       REPAINT
     </div>
+    <div class="language-menu" id="language-menu"></div>
     <a class="btn btn-secondary btn-support" href="https://ko-fi.com/wadamczewski"
-       target="_blank" rel="noopener noreferrer" aria-label="Buy me a coffee on Ko-fi (opens in a new tab)">
+       target="_blank" rel="noopener noreferrer" data-i18n="support"
+       aria-label="Buy me a coffee on Ko-fi (opens in a new tab)" data-i18n-aria-label="support.label">
       Buy me a coffee
     </a>
     <div class="topbar-actions hidden" id="editor-actions">
-      <button type="button" class="btn btn-ghost" id="btn-new-photo">New photo</button>
-      <button type="button" class="btn btn-secondary" id="btn-reset-colors">Reset colors</button>
-      <button type="button" class="btn btn-primary" id="btn-export">Export PNG</button>
+      <button type="button" class="btn btn-ghost" id="btn-new-photo" data-i18n="newPhoto">New photo</button>
+      <button type="button" class="btn btn-secondary" id="btn-reset-colors" data-i18n="resetColors">Reset colors</button>
+      <button type="button" class="btn btn-primary" id="btn-export" data-i18n="export">Export PNG</button>
     </div>
   </header>
 
@@ -39,27 +44,27 @@
     <section class="view-empty" id="view-empty">
       <div class="empty-inner">
         <div>
-          <div class="tag tag-accent">Paint visualizer</div>
-          <h1>See any wall<br>in any color.</h1>
-          <p class="lede">Upload a room photo, pick a Pantone or RAL color, and see it on your walls or ceiling — with the original lighting, shadows and texture. Everything runs in your browser; your photo never leaves your device. Drag to compare before/after.</p>
+          <div class="tag tag-accent" data-i18n="tagline">Paint visualizer</div>
+          <h1 data-i18n="headline">See any wall<br>in any color.</h1>
+          <p class="lede" data-i18n="intro">Upload a room photo, pick a Pantone or RAL color, and see it on your walls or ceiling — with the original lighting, shadows and texture. Everything runs in your browser; your photo never leaves your device. Drag to compare before/after.</p>
         </div>
 
         <div class="drop" id="dropzone">
-          <div class="drop-title">Drop a photo here, or click to browse</div>
-          <div class="drop-sub">JPG or PNG</div>
+          <div class="drop-title" data-i18n="drop.title">Drop a photo here, or click to browse</div>
+          <div class="drop-sub" data-i18n="drop.formats">JPG or PNG</div>
         </div>
         <input type="file" accept="image/*" id="file-input" hidden>
 
         <div>
-          <div class="eyebrow">Or try a sample</div>
+          <div class="eyebrow" data-i18n="samples">Or try a sample</div>
           <div class="samples">
             <div class="sample-thumb" id="sample-1">
               <canvas></canvas>
-              <div class="sample-label">Sample room A</div>
+              <div class="sample-label" data-i18n="samples.a">Sample room A</div>
             </div>
             <div class="sample-thumb" id="sample-2">
               <canvas></canvas>
-              <div class="sample-label">Sample room B</div>
+              <div class="sample-label" data-i18n="samples.b">Sample room B</div>
             </div>
           </div>
         </div>
@@ -76,10 +81,10 @@
           <div class="handle" id="handle">‹›</div>
 
           <div class="corner-tag corner-tag-left">
-            <div class="tag tag-neutral">Before</div>
+            <div class="tag tag-neutral" data-i18n="before">Before</div>
           </div>
           <div class="corner-tag corner-tag-right">
-            <div class="tag tag-accent">After</div>
+            <div class="tag tag-accent" data-i18n="after">After</div>
           </div>
 
           <div class="active-color-badge hidden" id="active-color-badge">
@@ -89,7 +94,7 @@
 
           <div class="processing-overlay" id="processing-overlay">
             <div class="spinner"></div>
-            <div class="processing-label" id="processing-label">Finding the walls…</div>
+            <div class="processing-label" id="processing-label"></div>
           </div>
 
           <div class="toast hidden" id="toast"></div>
@@ -99,7 +104,7 @@
       <aside class="sidebar">
 
         <div>
-          <div class="eyebrow">Palette</div>
+          <div class="eyebrow" data-i18n="palette">Palette</div>
           <div class="seg" role="radiogroup" id="seg-palette">
             <label class="seg-opt"><input type="radio" name="palsys" value="pantone">Pantone</label>
             <label class="seg-opt"><input type="radio" name="palsys" value="ral" checked>RAL</label>
@@ -107,21 +112,21 @@
         </div>
 
         <div>
-          <div class="eyebrow">Surface</div>
+          <div class="eyebrow" data-i18n="surface">Surface</div>
           <div class="seg" role="radiogroup" id="seg-surface">
             <label class="seg-opt">
               <input type="radio" name="surface" value="walls" checked>
-              <span class="indicator-dot" id="walls-indicator"></span>Walls
+              <span class="indicator-dot" id="walls-indicator"></span><span data-i18n="walls">Walls</span>
             </label>
             <label class="seg-opt">
               <input type="radio" name="surface" value="ceiling">
-              <span class="indicator-dot" id="ceiling-indicator"></span>Ceiling
+              <span class="indicator-dot" id="ceiling-indicator"></span><span data-i18n="ceiling">Ceiling</span>
             </label>
           </div>
         </div>
 
         <div>
-          <input type="search" class="swatch-search" id="swatch-search" placeholder="Search by name or code…">
+          <input type="search" class="swatch-search" id="swatch-search" placeholder="Search by name or code…" data-i18n-placeholder="search">
         </div>
         <div class="hue-nav" id="hue-nav"></div>
 
@@ -129,11 +134,11 @@
 
         <div class="hidden" id="history-block">
           <div class="hr"></div>
-          <div class="eyebrow">Recent</div>
+          <div class="eyebrow" data-i18n="recent">Recent</div>
           <div class="history-row" id="history-row"></div>
         </div>
 
-        <div class="footnote">216 RAL Classic and 2,310 Pantone-inspired swatches, grouped by hue — approximate, not official color references. Walls and ceiling are detected by a model running in your browser (about 200 MB, downloaded from GitHub and jsDelivr on first visit) — your photo is never uploaded. Detection may miss edges or include nearby surfaces.</div>
+        <div class="footnote" data-i18n="footnote" data-i18n-params='{"ral": 216, "pantone": 2310}'>216 RAL Classic and 2,310 Pantone-inspired swatches, grouped by hue — approximate, not official color references. Walls and ceiling are detected by a model running in your browser (about 200 MB, downloaded from GitHub and jsDelivr on first visit) — your photo is never uploaded. Detection may miss edges or include nearby surfaces.</div>
       </aside>
 
     </section>
@@ -142,11 +147,12 @@
 </div>
 
 <dialog class="download-dialog" id="download-dialog" aria-labelledby="download-title" aria-describedby="download-text">
-  <h2 id="download-title">Getting things ready</h2>
+  <div class="language-menu" id="download-language-menu"></div>
+  <h2 id="download-title"></h2>
   <p id="download-text" role="status"></p>
-  <progress id="download-progress" max="1" value="0" aria-label="Download progress"></progress>
+  <progress id="download-progress" max="1" value="0" aria-label="Download progress" data-i18n-aria-label="download.progress"></progress>
   <div class="download-percent" id="download-percent"></div>
-  <button type="button" class="btn btn-primary hidden" id="btn-retry-download">Try again</button>
+  <button type="button" class="btn btn-primary hidden" id="btn-retry-download" data-i18n="download.retry" autofocus>Try again</button>
 </dialog>
 
 <script type="module" src="app.js"></script>

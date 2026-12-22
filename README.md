@@ -71,6 +71,29 @@ older phones may not be able to run it.
   Apache-2.0 (see the licenses in `public/models/`)
 - `public/vendor/onnxruntime/`: JavaScript loader of onnxruntime-web 1.31.1, MIT
 
+## Languages
+
+The interface is available in English, German, Spanish, Polish, Simplified Chinese, Italian, and
+Japanese. It starts in the first of the browser's preferred languages that is on this list (regional
+variants count, so `de-AT` gets German), or else in English. Traditional Chinese (`zh-TW`, `zh-HK`) is
+not on the list, so it doesn't get Simplified Chinese. The language menu in the header, repeated in the
+download dialog, changes the language at any time without reloading. The choice is remembered in the
+browser's local storage.
+
+- `public/translations.js` holds all texts. Color names and codes are data and are not translated.
+- `public/i18n.js` picks the language and formats numbers and percentages. Fixed texts are marked in
+  `public/index.html` with `data-i18n` attributes; `public/app.js` gets the others with `t(key)`.
+- `public/language-menu.js` is the menu, with flags from `public/images/flags/`.
+
+To add a language, for example French (`fr`):
+
+1. Copy the `en` block in `public/translations.js`, name it `fr`, and translate the values. Keep the keys
+   and the `{placeholders}`.
+2. Add `{ code: 'fr', name: 'Français' }` to `LANGUAGES` in `public/i18n.js`.
+3. Add the flag as `public/images/flags/fr.svg`, in 3:2 proportions.
+4. If the script isn't Latin, name fonts for it in `public/styles.css`, as for `:lang(ja)`.
+5. Check the header and buttons on a phone-sized screen.
+
 ## Color data
 
 `public/data/ral-colors.json` and `public/data/pantone-colors.json` hold the full RAL Classic

@@ -1,3 +1,5 @@
+import { formatNumber, formatPercent, onLanguageChange, t, translatePage } from './i18n.js';
+import { createLanguageMenu } from './language-menu.js';
 import { coverage, paintSurface } from './recolor.js';
 
 (() => {
@@ -8,6 +10,7 @@ import { coverage, paintSurface } from './recolor.js';
   // Loaded async below; empty until then.
   const PALETTES = { ral: [], pantone: [] };
   let palettesLoaded = false;
+  let palettesFailed = false;
 
   const HUE_ORDER = ['Neutrals', 'Reds', 'Oranges', 'Yellows', 'Greens', 'Teals', 'Blues', 'Purples', 'Pinks'];
 
@@ -23,7 +26,9 @@ import { coverage, paintSurface } from './recolor.js';
     render();
   }).catch((err) => {
     console.error('Failed to load color palettes:', err);
-    els.swatchGrid.innerHTML = '<div class="swatch-grid-message">Failed to load color palettes.</div>';
+    palettesFailed = true;
+    lastGridSystem = null;
+    render();
   });
 
   const els = {
@@ -81,6 +86,7 @@ import { coverage, paintSurface } from './recolor.js';
   let currentCanvas = null; // origCanvas with state.applied painted on — the "after" side
   let requestSeq = 0; // invalidates a paint that is still waiting for the masks when the photo or colors are reset
   let toastTimer = null;
+  let toastMessage = null; // returns the text of the toast on screen, in the current language
   let searchDebounce = null;
   let lastGridSystem = null; // guards against rebuilding thousands of swatch nodes on every render()
   let lastGridQuery = null;
@@ -162,10 +168,14 @@ import { coverage, paintSurface } from './recolor.js';
   }
 
   function showToast(message) {
-    els.toast.textContent = message;
+    toastMessage = message;
+    els.toast.textContent = message();
     els.toast.classList.remove('hidden');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => els.toast.classList.add('hidden'), 5000);
+    toastTimer = setTimeout(() => {
+      els.toast.classList.add('hidden');
+      toastMessage = null;
+    }, 5000);
   }
 
   function drawCover(img, W, H) {
@@ -193,27 +203,29 @@ import { coverage, paintSurface } from './recolor.js';
     if (worker) return worker;
     const w = new Worker(new URL('./segment-worker.js', import.meta.url), { type: 'module' });
     // After any failure the worker is discarded, so the next attempt reloads everything cleanly.
-    const fail = (message) => {
+    const fail = (error) => {
       if (worker !== w) return;
       w.terminate();
       worker = null;
       downloading = false;
       const failed = analysis;
       analysis = null;
-      failed?.reject(new Error(message));
+      failed?.reject(error);
     };
     w.onmessage = ({ data }) => {
       if (data.type === 'progress') {
         showDownload(data.loaded, data.total);
       } else if (data.type === 'load-error') {
-        fail(data.message);
-        showDownloadError(data.message);
+        const error = workerError(data, 'start');
+        console.error('Loading the model failed:', error.message);
+        fail(error);
+        showDownloadError(error);
       } else if (analysis && data.id === analysis.id) { // otherwise it's about a photo already replaced
         if (data.type === 'step') {
           analysis.progress = data.step / data.steps;
           updateProcessingLabel();
         } else if (data.type === 'error') {
-          fail(data.message);
+          fail(workerError(data, 'processing'));
         } else {
           analysis.masks = { walls: data.walls, ceiling: data.ceiling };
           analysis.resolve(analysis.masks);
@@ -222,20 +234,32 @@ import { coverage, paintSurface } from './recolor.js';
     };
     w.onerror = (e) => {
       e.preventDefault();
-      fail(e.message || 'The detection model could not be started');
+      fail(workerError({ message: e.message || 'The detection model could not be started' }, 'start'));
     };
     worker = w;
     return w;
   }
 
+  // `message` is English and technical, for the console. What the visitor reads depends on
+  // `reason` (a key under "error." in translations.js) and its `params`.
+  function workerError({ message, reason, params }, otherReason) {
+    return Object.assign(new Error(message), { reason: reason ?? otherReason, params });
+  }
+
+  function describeError(err) {
+    return t(`error.${err.reason ?? 'processing'}`, err.params);
+  }
+
   function updateProcessingLabel() {
     const progress = analysis?.progress;
-    els.processingLabel.textContent = `Finding the ${state.activeSurface}…${progress ? ` ${Math.round(progress * 100)}%` : ''}`;
+    els.processingLabel.textContent = t(`finding.${state.activeSurface}`) + (progress ? ` ${formatPercent(progress)}` : '');
   }
 
   // ---------- download dialog ----------
 
   let downloading = false;
+  let downloadShare = 0;
+  let downloadError = null;
 
   function openDownloadDialog() {
     if (!els.downloadDialog.open) els.downloadDialog.showModal();
@@ -244,26 +268,38 @@ import { coverage, paintSurface } from './recolor.js';
   function showDownload(loaded, total) {
     if (!downloading) {
       downloading = true;
-      els.downloadTitle.textContent = 'Getting things ready';
-      els.downloadText.textContent = 'Downloading the model that finds your walls and ceiling: about 200 MB, only the first time. It runs on your device, so your photos stay with you.';
+      downloadError = null;
+      renderDownloadTexts();
       els.downloadProgress.classList.remove('hidden');
       els.btnRetryDownload.classList.add('hidden');
       openDownloadDialog();
     }
-    els.downloadProgress.value = loaded / total;
-    els.downloadPercent.textContent = `${Math.floor(loaded / total * 100)}%`;
+    downloadShare = loaded / total;
+    els.downloadProgress.value = downloadShare;
+    renderDownloadPercent();
     if (loaded >= total) {
       downloading = false;
       els.downloadDialog.close();
     }
   }
 
-  function showDownloadError(message) {
+  function renderDownloadTexts() {
+    els.downloadTitle.textContent = t(downloadError ? 'download.failed' : 'download.title');
+    els.downloadText.textContent = downloadError
+      ? t('download.failedText', { reason: describeError(downloadError) })
+      : t('download.text');
+  }
+
+  function renderDownloadPercent() {
+    els.downloadPercent.textContent = downloadError ? '' : formatPercent(Math.floor(downloadShare * 100) / 100);
+  }
+
+  function showDownloadError(error) {
     downloading = false;
-    els.downloadTitle.textContent = 'The model could not be loaded';
-    els.downloadText.textContent = `${message}. Check your connection and try again.`;
+    downloadError = error;
+    renderDownloadTexts();
+    renderDownloadPercent();
     els.downloadProgress.classList.add('hidden');
-    els.downloadPercent.textContent = '';
     els.btnRetryDownload.classList.remove('hidden');
     openDownloadDialog();
   }
@@ -355,7 +391,7 @@ import { coverage, paintSurface } from './recolor.js';
       }
 
       if (coverage(masks[surface]) < MIN_COVERAGE) {
-        showToast(`No ${surface} found in this photo.`);
+        showToast(() => t(`notFound.${surface}`));
         return;
       }
 
@@ -367,7 +403,7 @@ import { coverage, paintSurface } from './recolor.js';
     } catch (err) {
       if (seq !== requestSeq) return;
       console.error('Repaint failed:', err.message);
-      showToast(`Couldn't paint the ${surface}: ${err.message}`);
+      showToast(() => t(`paintFailed.${surface}`, { reason: describeError(err) }));
     } finally {
       if (seq === requestSeq) {
         state.processing = false;
@@ -392,8 +428,7 @@ import { coverage, paintSurface } from './recolor.js';
     els.activeColorBadge.classList.toggle('hidden', !activeColor);
     if (activeColor) {
       els.activeColorDot.style.background = activeColor.hex;
-      const label = state.activeSurface === 'walls' ? 'Walls' : 'Ceiling';
-      els.activeColorLabel.textContent = `${label} · ${activeColor.code} ${activeColor.name}`;
+      els.activeColorLabel.textContent = `${t(state.activeSurface)} · ${activeColor.code} ${activeColor.name}`;
     }
 
     renderSwatchGrid();
@@ -422,7 +457,7 @@ import { coverage, paintSurface } from './recolor.js';
 
     els.swatchGrid.innerHTML = '';
     if (!palettesLoaded) {
-      els.swatchGrid.innerHTML = '<div class="swatch-grid-message">Loading colors…</div>';
+      showGridMessage(palettesFailed ? 'colors.failed' : 'colors.loading');
       els.hueNav.innerHTML = '';
       return;
     }
@@ -445,7 +480,7 @@ import { coverage, paintSurface } from './recolor.js';
       const pill = document.createElement('button');
       pill.type = 'button';
       pill.className = 'hue-pill';
-      pill.textContent = `${group} · ${byGroup.get(group).length}`;
+      setHueLabel(pill, group, byGroup.get(group).length);
       pill.addEventListener('click', () => {
         document.getElementById(hueSectionId(group))?.scrollIntoView({ behavior: 'instant', block: 'start' });
       });
@@ -459,7 +494,7 @@ import { coverage, paintSurface } from './recolor.js';
 
       const title = document.createElement('div');
       title.className = 'swatch-section-title';
-      title.textContent = `${group} · ${byGroup.get(group).length}`;
+      setHueLabel(title, group, byGroup.get(group).length);
       section.appendChild(title);
 
       const grid = document.createElement('div');
@@ -482,8 +517,20 @@ import { coverage, paintSurface } from './recolor.js';
     }
 
     if (!presentGroups.length) {
-      els.swatchGrid.innerHTML = '<div class="swatch-grid-message">No colors match your search.</div>';
+      showGridMessage('colors.noMatch');
     }
+  }
+
+  function showGridMessage(key) {
+    els.swatchGrid.innerHTML = '<div class="swatch-grid-message"></div>';
+    els.swatchGrid.firstChild.dataset.i18n = key;
+    els.swatchGrid.firstChild.textContent = t(key);
+  }
+
+  function setHueLabel(el, group, count) {
+    el.dataset.hue = group;
+    el.dataset.count = count;
+    el.textContent = `${t(`hue.${group}`)} · ${formatNumber(count)}`;
   }
 
   function renderHistory() {
@@ -597,6 +644,21 @@ import { coverage, paintSurface } from './recolor.js';
     if (state.isDragging) { state.isDragging = false; renderSlider(); }
   });
 
+  // ---------- language ----------
+  // Only texts change: the photo, colors, download, and analysis carry on untouched.
+
+  onLanguageChange(() => { // the fixed texts are already translated by now
+    updateProcessingLabel();
+    renderDownloadTexts();
+    if (downloading) renderDownloadPercent();
+    if (toastMessage) els.toast.textContent = toastMessage();
+    for (const el of document.querySelectorAll('[data-hue]')) setHueLabel(el, el.dataset.hue, Number(el.dataset.count));
+    render();
+  });
+
+  translatePage();
+  createLanguageMenu(document.getElementById('language-menu'));
+  createLanguageMenu(document.getElementById('download-language-menu'));
   render();
   getWorker(); // start downloading the model right away, before a photo is chosen
 })();
