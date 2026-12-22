@@ -227,6 +227,25 @@ function sampleAt(k, length) {
   return [lower, Math.min(OUT - 1, lower + 1), v - lower];
 }
 
+// Turns the model's soft, slightly wavy result into clean regions. A watershed finds the borders
+// along visible edges. Then the borders it had no clear edge for are straightened: first between
+// what we paint and the rest, then between the walls and the ceiling.
+function refine(surfaces, guide, W, H) {
+  const { walls, ceiling, cell } = surfaces;
+  const edges = edgeStrength(guide, W, H);
+  const labels = watershed(confidentMarkers(surfaces, W, H), edges, surfaces, W, H);
+  const slopes = photoSlopes(guide, W, H);
+  const painted = walls.map((wall, i) => Math.min(1, wall + ceiling[i]));
+  const isPainted = straighten(labels.map((label) => (label === OTHER ? 0 : 1)), painted, null, edges, slopes, cell, W, H);
+  const wallShare = walls.map((wall, i) => wall / Math.max(1e-6, wall + ceiling[i]));
+  const isWallLabel = labels.map((label, i) => (label === WALLS || (label === OTHER && wallShare[i] > 0.5) ? 1 : 0));
+  const isWall = straighten(isWallLabel, wallShare, isPainted, edges, slopes, cell, W, H);
+  return {
+    walls: softMask((i) => isPainted[i] && isWall[i], W, H),
+    ceiling: softMask((i) => isPainted[i] && !isWall[i], W, H)
+  };
+}
+
 // Labels used while refining. 0 means "undecided".
 const OTHER = 1, WALLS = 2, CEILING_LABEL = 3;
 
@@ -244,6 +263,72 @@ function confidentMarkers({ walls, ceiling, cell }, W, H) {
   keep(WALLS, (i) => walls[i] > 0.6, 1);
   keep(CEILING_LABEL, (i) => ceiling[i] > 0.6, 1);
   return markers;
+}
+
+const REACH = 3.5; // how far a border may move from where the model puts it, in model outputs
+const TRUST = 0.02; // price of a pixel against the model, relative to a pixel of border length
+const SMALL_TRUST = 0.3; // the same for small and thin things, which would be straightened away
+const SMALL = 2.5; // what is narrower than twice this many model outputs is small
+const FAINT_EDGE = 0.35; // brightness step per pixel (0-255) that halves the price of a border
+
+const CLEAR_EDGE = 110; // edge strength from which the watershed's border is right as it is
+
+// Straightens the border between the pixels marked 0 and 1, where it follows no clear edge. The
+// new border is the cheapest one: short, so it runs straight, along even the faintest line in the
+// photo, and close to what the model says. This is a minimum cut in a graph where neighboring
+// pixels are linked. The pixels that don't take part keep their mark.
+function straighten(marks, probability, inside, edges, slopes, cell, W, H) {
+  const n = W * H;
+  const result = marks.slice();
+  const border = new Float32Array(n), unclear = new Float32Array(n);
+  for (let y = 2; y < H - 2; y++) {
+    for (let i = y * W + 2; i < y * W + W - 2; i++) {
+      if (inside && !(inside[i] && inside[i + 1] && inside[i + W])) continue;
+      if (marks[i] === marks[i + 1] && marks[i] === marks[i + W]) continue;
+      border[i] = 1;
+      let strongest = 0;
+      for (let k = -2; k <= 2; k++) strongest = Math.max(strongest, edges[i + k], edges[i + k * W]);
+      if (strongest < CLEAR_EDGE) unclear[i] = 1;
+    }
+  }
+  const reach = Math.max(2, Math.round(REACH * cell));
+  const borderNear = boxMean(border, W, H, reach), unclearNear = boxMean(unclear, W, H, reach);
+  const node = new Int32Array(n).fill(-1);
+  const pixels = [];
+  for (let y = 1; y < H - 1; y++) {
+    for (let i = y * W + 1; i < y * W + W - 1; i++) {
+      if ((inside && !inside[i]) || edges[i] >= CLEAR_EDGE) continue;
+      if (unclearNear[i] > 1e-6 && unclearNear[i] > 0.5 * borderNear[i]) { node[i] = pixels.length; pixels.push(i); }
+    }
+  }
+  const graph = createGraph(pixels.length);
+  const diagonal = Math.SQRT1_2;
+  const steps = [[1, 1, 1, 0], [W, 1, 0, 1], [W + 1, diagonal, diagonal, diagonal], [W - 1, diagonal, -diagonal, diagonal]];
+  const strength = lineEdges(slopes, pixels, node, W, H);
+  const terminal = new Float32Array(pixels.length);
+  const isSmall = smallParts(marks, cell, W, H);
+  pixels.forEach((i, a) => { terminal[a] = (isSmall(i) ? SMALL_TRUST : TRUST) * (2 * probability[i] - 1); });
+  // An edge only counts for a border that runs along it, so for a step that goes across it.
+  const across = (i, x, y) => {
+    const a = node[i];
+    return a < 0 ? 0 : strength.value[a] * Math.abs(strength.nx[a] * x + strength.ny[a] * y);
+  };
+  pixels.forEach((i, a) => {
+    for (const [step, length, x, y] of steps) {
+      for (const j of [i + step, i - step]) {
+        if (inside && !inside[j]) continue;
+        const b = node[j];
+        if (b >= 0 && j < i) continue; // linked once, from the other end
+        const e = Math.max(across(i, x, y), across(j, x, y)) / FAINT_EDGE;
+        const price = 0.5 * length / (1 + e * e) + 0.01;
+        if (b >= 0) graph.link(a, b, price);
+        else terminal[a] += result[j] ? price : -price; // a fixed neighbor pulls towards its side
+      }
+    }
+  });
+  const isUp = graph.cut(terminal);
+  pixels.forEach((i, a) => { result[i] = isUp(a) ? 1 : 0; });
+  return result;
 }
 
 // Mean over a (2r+1)^2 window, clamped at the borders. Running sums, so cost is independent of r.
@@ -265,6 +350,17 @@ function boxMean(src, W, H, r) {
   pass(src, tmp, W, H, 1, W);
   pass(tmp, out, H, W, W, 1);
   return out;
+}
+
+// Tells which pixels belong to something small or thin, such as a ceiling light or a door frame: a
+// square of the given size doesn't fit in it, and it isn't just a bump on something bigger.
+function smallParts(side, cell, W, H) {
+  const radius = Math.max(2, Math.round(SMALL * cell)), bump = Math.round(2 * cell);
+  const bodies = [0, 1].map((value) => {
+    const core = boxMean(side, W, H, radius).map((mean) => (Math.abs(mean - value) < 0.0001 ? 1 : 0));
+    return boxMean(core, W, H, radius + bump);
+  });
+  return (i) => bodies[side[i]][i] < 0.000001;
 }
 
 // Edge strength per pixel (0-255), the largest over the three channels. The photo is blurred
@@ -293,7 +389,7 @@ function edgeStrength(rgba, W, H) {
 // Marker-based watershed: grows the confident regions over the undecided pixels, cheapest first,
 // until they meet. Entering a pixel costs more across an edge in the photo and where the model
 // doubts the label. So borders follow real edges, and where there is none to follow (white trim
-// on a white wall) they stay smooth, along the line where the model is undecided.
+// on a white wall) they run along the line where the model is undecided, which is a bit wavy.
 const EDGE_COST = 0.9, DOUBT_COST = 60;
 
 function watershed(markers, edges, { walls, ceiling }, W, H) {
@@ -339,11 +435,179 @@ function watershed(markers, edges, { walls, ceiling }, W, H) {
   return labels;
 }
 
-// 0-255 mask of one label. Averaging and re-thresholding irons out ragged boundaries and
-// leaves an edge about two pixels soft, similar to the photo's own anti-aliasing.
-function softMask(labels, label, W, H) {
+// Brightness steps of the photo in x and y, slightly blurred so noise counts less.
+function photoSlopes(rgba, W, H) {
+  const light = new Float32Array(W * H);
+  for (let i = 0; i < light.length; i++) light[i] = (rgba[i * 4] + rgba[i * 4 + 1] + rgba[i * 4 + 2]) / 3;
+  const v = boxMean(light, W, H, 1);
+  const gx = new Float32Array(W * H), gy = new Float32Array(W * H);
+  for (let y = 1; y < H - 1; y++) {
+    for (let i = y * W + 1; i < y * W + W - 1; i++) {
+      gx[i] = (v[i + 1] - v[i - 1]) / 2;
+      gy[i] = (v[i + W] - v[i - W]) / 2;
+    }
+  }
+  return { gx, gy };
+}
+
+// Edge strength at the given pixels, measured along short straight lines in many directions. White
+// trim on a white wall differs by a level or two, less than the noise in a single pixel, but
+// averaged along the trim it stands out. Only the ridge of each edge is kept.
+const DIRECTIONS = 24;
+function lineEdges({ gx, gy }, pixels, node, W, H) {
+  const half = Math.max(6, Math.round(Math.max(W, H) / 100));
+  const best = new Float32Array(pixels.length);
+  const bestDirection = new Uint8Array(pixels.length);
+  for (let d = 0; d < DIRECTIONS; d++) {
+    const angle = Math.PI * d / DIRECTIONS;
+    const nx = Math.cos(angle), ny = Math.sin(angle); // across the edge; (-ny, nx) runs along it
+    const offsets = [];
+    for (let t = -half; t <= half; t++) offsets.push([Math.round(-ny * t), Math.round(nx * t)]);
+    for (let a = 0; a < pixels.length; a++) {
+      const x = pixels[a] % W, y = (pixels[a] - x) / W;
+      let sumX = 0, sumY = 0;
+      for (let k = 0; k < offsets.length; k++) {
+        const px = x + offsets[k][0], py = y + offsets[k][1];
+        if (px < 0 || py < 0 || px >= W || py >= H) continue;
+        sumX += gx[py * W + px]; sumY += gy[py * W + px];
+      }
+      const value = Math.abs(sumX * nx + sumY * ny) / offsets.length;
+      if (value > best[a]) { best[a] = value; bestDirection[a] = d; }
+    }
+  }
+  const value = new Float32Array(pixels.length);
+  const normalX = new Float32Array(pixels.length), normalY = new Float32Array(pixels.length);
+  for (let a = 0; a < pixels.length; a++) {
+    const angle = Math.PI * bestDirection[a] / DIRECTIONS;
+    normalX[a] = Math.cos(angle); normalY[a] = Math.sin(angle);
+    const step = Math.round(Math.cos(angle)) + W * Math.round(Math.sin(angle));
+    const before = node[pixels[a] - step], after = node[pixels[a] + step];
+    const isRidge = (before === undefined || before < 0 || best[a] >= best[before]) && (after === undefined || after < 0 || best[a] >= best[after]);
+    value[a] = isRidge ? best[a] : 0;
+  }
+  return { value, nx: normalX, ny: normalY };
+}
+
+// Minimum cut by augmenting paths from both ends (Boykov and Kolmogorov, 2004), which is fast on
+// image grids. link() joins two nodes at a price; cut() takes each node's pull towards the
+// upper (positive) or lower side, and returns a function telling which nodes end up on the upper side.
+function createGraph(count) {
+  const first = new Int32Array(count).fill(-1);
+  const to = new Int32Array(count * 8), nextArc = new Int32Array(count * 8), room = new Float32Array(count * 8);
+  let arcs = 0;
+  const addArc = (a, b, price) => { to[arcs] = b; room[arcs] = price; nextArc[arcs] = first[a]; first[a] = arcs++; };
+  const link = (a, b, price) => { addArc(a, b, price); addArc(b, a, price); };
+
+  const NONE = -1, ROOT = -2, ORPHAN = -3;
+  const cut = (terminal) => {
+    const parent = new Int32Array(count).fill(NONE); // arc from a node to its parent
+    const upper = new Uint8Array(count);
+    const stamp = new Int32Array(count), distance = new Int32Array(count);
+    const queued = new Uint8Array(count);
+    let active = [], activeAt = 0, orphans = [], time = 0;
+    const activate = (a) => { if (!queued[a]) { queued[a] = 1; active.push(a); } };
+    for (let a = 0; a < count; a++) {
+      if (!terminal[a]) continue;
+      upper[a] = terminal[a] > 0 ? 1 : 0;
+      parent[a] = ROOT; distance[a] = 1;
+      activate(a);
+    }
+    // Room on an arc in the direction flow takes: away from the upper root, towards the lower one.
+    const outward = (arc, isUpper) => (isUpper ? room[arc] : room[arc ^ 1]);
+
+    const augment = (bridge) => { // `bridge` leads from the upper tree to the lower tree
+      let flow = room[bridge];
+      let a = to[bridge ^ 1];
+      while (parent[a] !== ROOT) { flow = Math.min(flow, room[parent[a] ^ 1]); a = to[parent[a]]; }
+      flow = Math.min(flow, terminal[a]);
+      a = to[bridge];
+      while (parent[a] !== ROOT) { flow = Math.min(flow, room[parent[a]]); a = to[parent[a]]; }
+      flow = Math.min(flow, -terminal[a]);
+      const orphan = (b) => { parent[b] = ORPHAN; orphans.push(b); };
+      room[bridge] -= flow; room[bridge ^ 1] += flow;
+      a = to[bridge ^ 1];
+      while (parent[a] !== ROOT) {
+        const arc = parent[a];
+        room[arc] += flow; room[arc ^ 1] -= flow;
+        if (room[arc ^ 1] <= 1e-6) { room[arc ^ 1] = 0; orphan(a); }
+        a = to[arc];
+      }
+      terminal[a] -= flow;
+      if (terminal[a] <= 1e-6) { terminal[a] = 0; orphan(a); }
+      a = to[bridge];
+      while (parent[a] !== ROOT) {
+        const arc = parent[a];
+        room[arc] -= flow; room[arc ^ 1] += flow;
+        if (room[arc] <= 1e-6) { room[arc] = 0; orphan(a); }
+        a = to[arc];
+      }
+      terminal[a] += flow;
+      if (terminal[a] >= -1e-6) { terminal[a] = 0; orphan(a); }
+    };
+
+    const rootDistance = (a) => { // Infinity when the path ends in an orphan
+      let d = 0;
+      for (let b = a; ;) {
+        if (stamp[b] === time) { d += distance[b]; break; }
+        if (parent[b] === ROOT) { stamp[b] = time; distance[b] = 1; d += 1; break; }
+        if (parent[b] < 0) return Infinity;
+        d++;
+        b = to[parent[b]];
+      }
+      let left = d;
+      for (let b = a; stamp[b] !== time; b = to[parent[b]]) { stamp[b] = time; distance[b] = left--; }
+      return d;
+    };
+
+    const adopt = (a) => {
+      let bestArc = NONE, bestDistance = Infinity;
+      for (let arc = first[a]; arc >= 0; arc = nextArc[arc]) {
+        const b = to[arc];
+        if (parent[b] === NONE || parent[b] === ORPHAN || upper[b] !== upper[a] || outward(arc ^ 1, upper[a]) <= 0) continue;
+        const d = rootDistance(b);
+        if (d < bestDistance) { bestDistance = d; bestArc = arc; }
+      }
+      if (bestArc !== NONE) { parent[a] = bestArc; stamp[a] = time; distance[a] = bestDistance + 1; return; }
+      for (let arc = first[a]; arc >= 0; arc = nextArc[arc]) {
+        const b = to[arc];
+        if (parent[b] === NONE || upper[b] !== upper[a]) continue;
+        if (outward(arc ^ 1, upper[a]) > 0) activate(b);
+        if (parent[b] >= 0 && to[parent[b]] === a) { parent[b] = ORPHAN; orphans.push(b); }
+      }
+      parent[a] = NONE;
+    };
+
+    while (activeAt < active.length) {
+      const a = active[activeAt];
+      let bridge = NONE;
+      if (parent[a] !== NONE) {
+        for (let arc = first[a]; arc >= 0; arc = nextArc[arc]) {
+          if (outward(arc, upper[a]) <= 0) continue;
+          const b = to[arc];
+          if (parent[b] === NONE) {
+            upper[b] = upper[a]; parent[b] = arc ^ 1; stamp[b] = stamp[a]; distance[b] = distance[a] + 1;
+            activate(b);
+          } else if (upper[b] !== upper[a]) { bridge = upper[a] ? arc : arc ^ 1; break; }
+        }
+      }
+      if (bridge === NONE) {
+        queued[a] = 0; activeAt++;
+        if (activeAt > 65536) { active = active.slice(activeAt); activeAt = 0; }
+        continue;
+      }
+      time++;
+      augment(bridge);
+      while (orphans.length) adopt(orphans.pop());
+    }
+    return (a) => (parent[a] !== NONE ? upper[a] === 1 : false);
+  };
+  return { link, cut };
+}
+
+// 0-255 mask with an edge about two pixels soft, similar to the photo's own anti-aliasing.
+function softMask(isInside, W, H) {
   const binary = new Float32Array(W * H);
-  for (let i = 0; i < binary.length; i++) binary[i] = labels[i] === label ? 1 : 0;
+  for (let i = 0; i < binary.length; i++) binary[i] = isInside(i) ? 1 : 0;
   const r = Math.max(1, Math.round(Math.max(W, H) / 500));
   const mean = boxMean(boxMean(binary, W, H, r), W, H, r);
   const out = new Uint8Array(W * H);
@@ -355,10 +619,7 @@ async function segment(photo) {
   const { width: W, height: H } = photo;
   const surfaces = await detectSurfaces(await sessionPromise, photo);
   if (!surfaces) return null;
-  const markers = confidentMarkers(surfaces, W, H);
-  const edges = edgeStrength(new Uint8ClampedArray(photo.guide), W, H);
-  const labels = watershed(markers, edges, surfaces, W, H);
-  return { walls: softMask(labels, WALLS, W, H), ceiling: softMask(labels, CEILING_LABEL, W, H) };
+  return refine(surfaces, new Uint8ClampedArray(photo.guide), W, H);
 }
 
 // One photo at a time: ONNX Runtime sessions don't support overlapping run() calls.

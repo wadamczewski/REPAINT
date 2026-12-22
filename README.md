@@ -27,8 +27,9 @@ Sample room B, walls repainted Pantone 19-4052 Classic Blue (found via the palet
    ADE20K dataset; the app uses `wall` and `ceiling`. It looks at the photo at three
    magnifications, about nine times in total (three on the CPU), and the results are averaged.
 2. The model's borders are coarse. Only the areas it is sure about are kept, and a watershed grows
-   them until they meet: on the edges in the photo, or, where there is no visible edge, where the
-   model is undecided.
+   them until they meet on the edges in the photo. Where there is no clear edge, as with white trim
+   on a white wall, the border is straightened along the faintest line that can be found (a minimum
+   cut).
 3. Picking a swatch recolors the masked pixels (`public/recolor.js`): each pixel's brightness
    relative to the surface's typical brightness is applied to the new color, in linear light.
 4. Wall and ceiling colors are always painted onto the untouched original, so they combine freely
